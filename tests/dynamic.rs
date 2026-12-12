@@ -277,3 +277,43 @@ fn expansion_errors_name_the_authored_node() {
         "{message}"
     );
 }
+
+#[test]
+fn cli_check_and_render_reject_a_late_failure_before_drawing() {
+    let dir = common::scratch("late");
+    let scene = document(json!([{"kind":"rectangle","opacity":"=time"}]));
+    fs::write(dir.0.join("scene.json"), scene.to_string()).unwrap();
+    let run = |args: &[&str]| {
+        let result = common::cli()
+            .current_dir(&dir.0)
+            .args(args)
+            .output()
+            .unwrap();
+        let text = if result.status.success() {
+            result.stdout
+        } else {
+            result.stderr
+        };
+        let value: Value = serde_json::from_slice(&text).unwrap();
+        (result.status.success(), value)
+    };
+    let expected = "nodes[0]: frame 11: invalid opacity value 1.1 at 1.1s";
+    assert_eq!(
+        run(&["check", "scene.json"]),
+        (false, json!({"ok":false,"error":expected}))
+    );
+    assert_eq!(
+        run(&["render", "scene.json", "out.mp4"]),
+        (false, json!({"ok":false,"error":expected}))
+    );
+    assert!(!dir.0.join("out.mp4").exists());
+    // A still tests time 0 and the frame it draws.
+    assert!(run(&["frame", "scene.json", "10", "ten.png"]).0);
+    let (ok, late) = run(&["frame", "scene.json", "11", "eleven.png"]);
+    assert!(
+        !ok && late["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid opacity value 1.1")
+    );
+}
