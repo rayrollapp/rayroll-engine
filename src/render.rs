@@ -257,3 +257,185 @@ fn prepare<'a>(
         })
         .collect()
 }
+
+struct Frame<'a> {
+    canvas: &'a Canvas,
+    fonts: &'a FontCollection,
+    fps: u32,
+    focal: f32,
+}
+
+impl Frame<'_> {
+    fn draw(
+        &self,
+        layers: &mut [Layer],
+        parent: Option<&Node>,
+        size: (f32, f32),
+        time: Sample,
+        duration: f64,
+    ) -> Result<()> {
+        let available = inner_size(size, parent.map_or(0., |p| p.padding));
+        let mut active = Vec::new();
+        let mut items = Vec::new();
+        for (i, layer) in layers.iter_mut().enumerate() {
+            let n = layer.node;
+            let Some((t, d)) = n.local_sample(time, duration) else {
+                layer.release_video();
+                continue;
+            };
+            n.check_dynamic(t).with_context(|| format!("node {i}"))?;
+            let (mut w, mut h) = n.size_with(available, |v| v.sample(t));
+            if let Content::Text(cache) = &mut layer.content {
+                let size = n.font_size.sample(t).max(0.01);
+                let paragraph = paragraph(cache, n, self.fonts, w, size, n.fill.sample(t)?);
+                if n.width.is_none() {
+                    w = paragraph.longest_line().ceil().min(w);
+                }
+                if n.height.is_none() {
+                    h = paragraph.height();
+                }
+            }
+            active.push((i, d));
+            items.push((n, t, w, h));
+        }
+        let bounds = layout::arrange(parent, size.0, size.1, &items)?;
+        for (((i, d), (n, t, _, _)), rect) in active.into_iter().zip(items).zip(bounds) {
+            if rect.is_empty() {
+                continue;
+            }
+            let saved = self.canvas.save();
+            let result = self.paint(&mut layers[i], rect, t, d);
+            self.canvas.restore_to_count(saved);
+            result.with_context(|| {
+                format!(
+                    "node {i} ({}) at {:.4}s",
+                    n.id.as_deref().unwrap_or("unnamed"),
+                    t.seconds
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    fn paint(&self, layer: &mut Layer, rect: Rect, t: Sample, d: f64) -> Result<()> {
+        let n = layer.node;
+        let c = self.canvas;
+        let (w, h) = (rect.width(), rect.height());
+        let bounds = Rect::from_wh(w, h);
+        c.translate((rect.left, rect.top));
+        let mut opacity = n.opacity.sample(t).clamp(0., 1.);
+        let mut wipe = 1_f32;
+        for (transition, elapsed, sign) in
+            [(&n.enter, t.seconds, 1.), (&n.exit, d - t.seconds, -1.)]
+        {
+            if let Some(tr) = transition {
+                let fraction = (elapsed / tr.duration).clamp(0., 1.) as f32;
+                let offset = sign * (1. - fraction);
+                let slide = |x, y| {
+                    c.translate((x, y));
+                };
+                match tr.kind {
+                    Effect::Fade => opacity *= fraction,
+                    Effect::SlideLeft => slide(w * offset, 0.),
+                    Effect::SlideRight => slide(-w * offset, 0.),
+                    Effect::SlideUp => slide(0., h * offset),
+                    Effect::SlideDown => slide(0., -h * offset),
+                    Effect::Wipe => wipe = wipe.min(fraction),
+                }
+            }
+        }
+        // A spring may undershoot zero. A negative scale would mirror the layer.
+        let scale = n.scale.sample(t).max(0.);
+        if opacity == 0. || scale == 0. {
+            return Ok(());
+        }
+        let path = match &layer.content {
+            Content::Shape(Some(path)) => Some(path.bounds()),
+            _ => None,
+        };
+        let plane = n.anchor_box((w, h), path);
+        let ax = plane.left + n.anchor_x * plane.width();
+        let ay = plane.top + n.anchor_y * plane.height();
+        let (position, angle) = if let Some(route) = &layer.route {
+            route.sample(t)?
+        } else {
+            (sk::Point::new(ax, ay), 0.)
+        };
+        c.translate(position)
+            .rotate(n.rotation.sample(t) + angle, None);
+        if let Some(matrix) = n.projection(t, self.focal, (plane.width(), plane.height()), scale)? {
+            c.concat(sk::Matrix::default().set_9(&matrix));
+        }
+        c.scale((scale, scale)).translate((-ax, -ay));
+        // A child can extend beyond its tilted parent, even with no local tilt.
+        let m = c.local_to_device_as_3x3();
+        if m.has_perspective() {
+            let nearest = m[8]
+                + (m.persp_x() * plane.left).min(m.persp_x() * plane.right)
+                + (m.persp_y() * plane.top).min(m.persp_y() * plane.bottom);
+            ensure!(
+                m.is_finite() && nearest > 0.,
+                "nested projection crosses the camera plane"
+            );
+        }
+        if n.clip || wipe < 1. {
+            c.clip_rect(Rect::from_wh(w * wipe, h), None, true);
+        }
+        let blur = n.blur.sample(t).max(0.);
+        if opacity < 1. || blur > 0. || !layer.mask.is_empty() || n.blend != Blend::Normal {
+            let mut p = Paint::default();
+            p.set_alpha_f(opacity).set_blend_mode(n.blend.skia());
+            if blur > 0. {
+                p.set_image_filter(sk::image_filters::blur((blur, blur), None, None, None));
+            }
+            c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&p));
+        }
+        match &mut layer.content {
+            Content::Group(children) => self.draw(children, Some(n), (w, h), t, d)?,
+            Content::Shape(path) => {
+                let sampled = path.as_ref().map(|path| path.sample(t)).transpose()?;
+                shape(c, n, sampled.as_ref(), bounds, t)?;
+            }
+            Content::Text(Some(text)) => text.paragraph.paint(c, (0., 0.)),
+            Content::Text(None) => {}
+            Content::Image(image) => draw_image(c, image, bounds),
+            Content::Svg(dom) => dom.draw(c, (w, h), t)?,
+            Content::Video {
+                path,
+                decoder,
+                size,
+            } => {
+                let (dw, dh) = *size;
+                if decoder.is_none() {
+                    *decoder = Some(Box::new(Decoder::new(path, n.trim, dw, dh, self.fps)?));
+                }
+                let decoder = decoder.as_mut().context("missing decoder")?;
+                let index = t.frame(self.fps);
+                let data = sk::Data::new_copy(decoder.frame(index)?);
+                let info = rgba_info(dw, dh, sk::AlphaType::Unpremul);
+                let image = sk::images::raster_from_data(&info, data, info.min_row_bytes())
+                    .context("invalid decoded frame")?;
+                draw_image(c, &image, bounds);
+            }
+        }
+        if !layer.mask.is_empty() {
+            let mut alpha = Paint::default();
+            alpha.set_blend_mode(sk::BlendMode::DstIn);
+            c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&alpha));
+            self.draw(&mut layer.mask, None, (w, h), t, d)?;
+            c.restore();
+        }
+        Ok(())
+    }
+}
+
+impl Layer<'_> {
+    fn release_video(&mut self) {
+        self.mask.iter_mut().for_each(Self::release_video);
+        match &mut self.content {
+            Content::Video { decoder, .. } => *decoder = None,
+            Content::Group(children) => children.iter_mut().for_each(Self::release_video),
+            _ => {}
+        }
+    }
+}
