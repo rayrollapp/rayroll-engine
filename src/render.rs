@@ -174,3 +174,86 @@ impl<'a> Renderer<'a> {
         Ok(&self.pixels)
     }
 }
+
+fn prepare<'a>(
+    nodes: &'a [Node],
+    base: &Path,
+    fonts: &FontMgr,
+    images: &mut HashMap<PathBuf, sk::Image>,
+    canvas_size: (u32, u32),
+) -> Result<Vec<Layer<'a>>> {
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| {
+            let content = match node.kind {
+                Kind::Group => {
+                    Content::Group(prepare(&node.children, base, fonts, images, canvas_size)?)
+                }
+                Kind::Text => Content::Text(None),
+                Kind::Path => Content::Shape(Some(
+                    Geometry::new(
+                        crate::paths::parse(node.path.as_deref().unwrap_or_default())
+                            .with_context(|| format!("path node {i}"))?,
+                        node.morph.as_ref(),
+                        node.reveal.as_ref(),
+                        1.,
+                    )
+                    .with_context(|| format!("path node {i}"))?,
+                )),
+                Kind::Rectangle | Kind::Ellipse => Content::Shape(None),
+                Kind::Video => {
+                    // Validate the fixed decode allocation before starting any export.
+                    let (w, h) = (canvas_size.0 as f32, canvas_size.1 as f32);
+                    let w = node.width.as_ref().map_or(w, |v| v.maximum(w));
+                    let h = node.height.as_ref().map_or(h, |v| v.maximum(h));
+                    let (w, h) = (w.round().max(1.) as u32, h.round().max(1.) as u32);
+                    ensure!(
+                        u64::from(w) * u64::from(h) <= u64::from(MAX_PIXELS),
+                        "video too large at node {i}"
+                    );
+                    Content::Video {
+                        path: node.media_path(base)?,
+                        size: (w, h),
+                        decoder: None,
+                    }
+                }
+                Kind::Image => {
+                    let path = node.media_path(base)?;
+                    if !images.contains_key(&path) {
+                        let bytes = fs::read(&path)?;
+                        let image = sk::Image::from_encoded(sk::Data::new_copy(&bytes))
+                            .with_context(|| format!("invalid image {}", path.display()))?;
+                        images.insert(path.clone(), image);
+                    }
+                    Content::Image(images[&path].clone())
+                }
+                Kind::Svg => {
+                    let path = node.media_path(base)?;
+                    Content::Svg(
+                        crate::svg::Document::new(
+                            &fs::read(&path)?,
+                            fonts,
+                            &node.elements,
+                            canvas_size,
+                        )
+                        .with_context(|| format!("SVG {}", path.display()))?,
+                    )
+                }
+            };
+            let route = Route::prepare(node.motion_path.as_ref(), 1.)
+                .with_context(|| format!("motion_path at node {i}"))?;
+            let mask = if let Some(m) = node.mask.as_deref() {
+                prepare(std::slice::from_ref(m), base, fonts, images, canvas_size)?
+            } else {
+                Vec::new()
+            };
+            Ok(Layer {
+                node,
+                mask,
+                content,
+                route,
+            })
+        })
+        .collect()
+}
