@@ -79,3 +79,18 @@ fn interpolated_and_nested_camera_crossings_fail_before_painting() {
         assert!(format!("{error:#}").contains("plane"));
     }
 }
+
+#[test]
+fn tilted_moving_paths_use_drawing_bounds_for_both_plane_checks() {
+    let moving = |width| {
+        scene(
+            json!([{"kind":"path","path":format!("M140 100h{width}v20h-{width}Z"),
+       "tilt_y":60,"motion_path":{"path":"M32 32H50","progress":0}}]),
+        )
+    };
+    let mut s = moving(20);
+    s.focal_distance = 15.;
+    let mut renderer = Renderer::new(&s, Path::new(".")).unwrap();
+    assert_eq!(pixel(renderer.frame(0).unwrap(), 32, 32), [255; 3]);
+    assert!(moving(120).validate(Path::new(".")).is_err());
+}
