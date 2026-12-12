@@ -166,3 +166,31 @@ fn streamed_mp4_with_audio_and_independent_trims() {
     assert!(r.frame(5).unwrap()[2] > 200);
     assert_eq!(r.frame(0).unwrap(), first);
 }
+
+#[test]
+fn nested_boundaries_and_step_keys() {
+    let mut s = tiny_scene(json!([{"kind":"group","start":10,"children":[
+        {"kind":"rectangle","start":0.1,"duration":0.2,"width":8,
+          "x":[{"time":0,"value":0,"easing":"step"},{"time":0.1,"value":16}]}
+    ]}]));
+    s.fps = 30;
+    s.duration = 11.;
+    let mut r = Renderer::new(&s, Path::new(".")).unwrap();
+    for (i, left, right) in [
+        (302, 0, 0),
+        (303, 255, 0),
+        (305, 255, 0),
+        (306, 0, 255),
+        (308, 0, 255),
+        (309, 0, 0),
+    ] {
+        let pixels = r.frame(i).unwrap();
+        assert_eq!((pixels[0], pixels[64]), (left, right), "frame {i}");
+    }
+    let mut s = tiny_scene(json!([{"kind":"rectangle","start":0.1,
+        "opacity":[{"time":0,"value":0,"easing":"step"},{"time":0.2,"value":1}]}]));
+    s.fps = 10;
+    let mut r = Renderer::new(&s, Path::new(".")).unwrap();
+    assert_eq!(r.frame(2).unwrap()[0], 0);
+    assert_eq!(r.frame(3).unwrap()[0], 255);
+}
