@@ -545,3 +545,60 @@ fn finish(json: Value, timeline: Vec<Value>, assets: Catalog, base: &Path) -> Re
         assets,
     })
 }
+
+/// Accept both authoring projects and existing Core scene documents.
+pub fn compile(mut document: Value, base: &Path) -> Result<Compiled> {
+    if document.get("sequence").is_some() {
+        serde_json::from_value::<Project>(document)
+            .context("parse project")?
+            .compile(base)
+    } else {
+        // Keep ordinary compiled documents unchanged, including relative sources.
+        if !needs_expansion(&document) {
+            return finish(document, Vec::new(), Catalog::new(), base);
+        }
+        let root = document.as_object_mut().context("expected scene object")?;
+        let mut lib = load_library(
+            root.remove("library")
+                .map(serde_json::from_value)
+                .transpose()?,
+            base,
+        )?;
+        let mut globals = std::mem::take(&mut lib.tokens);
+        if let Some(params) = root.remove("params") {
+            globals.extend(serde_json::from_value::<Params>(params)?);
+        }
+        if !globals.is_empty() {
+            substitute(&mut document, &globals)?;
+        }
+        if let Some(nodes) = document.get_mut("nodes") {
+            let nodes = nodes.as_array_mut().context("nodes must be an array")?;
+            let mut expansion = Expansion::new(base, &lib, &globals);
+            expansion
+                .expand(nodes, "nodes", "", 0)
+                .with_context(|| expansion.path.join("."))?;
+            expand_nodes(nodes, &lib, base, 0.)?;
+        }
+        if let Some(tracks) = document.get_mut("audio") {
+            for item in tracks.as_array_mut().context("audio must be an array")? {
+                if let Some(track) = item.as_object_mut() {
+                    assets::resolve(track, &lib.assets, base, true)?;
+                }
+            }
+        }
+        finish(document, Vec::new(), lib.assets, base)
+    }
+}
+
+fn needs_expansion(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => o.iter().any(|(k, v)| {
+            matches!(
+                k.as_str(),
+                "repeat" | "use" | "library" | "params" | "stagger" | "motion" | "asset"
+            ) || needs_expansion(v)
+        }),
+        Value::Array(a) => a.iter().any(needs_expansion),
+        _ => false,
+    }
+}
