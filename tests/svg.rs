@@ -222,3 +222,29 @@ fn svg_doctype_is_ignored_but_entity_declarations_are_rejected() {
         assert!(Renderer::new(&s, &dir.0).is_err());
     }
 }
+
+#[test]
+fn unit_viewbox_keeps_curves_visible_for_motion_and_reveal() {
+    let loop_path = "M.5 .5 C0 0 1 0 .5 .5";
+    let (dir, scene) = fixture(
+        "",
+        json!([
+            {"target":"#loop","reveal":0.5},
+            {"target":"#dot","motion_path":{"path":loop_path,"progress":0.5}}
+        ]),
+    );
+    std::fs::write(
+        dir.0.join("world.svg"),
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 1 1">
+        <path id="loop" d="{loop_path}" stroke="white" fill="none" stroke-width=".05"/>
+        <circle id="dot" r=".06" fill="red"/></svg>"#
+        ),
+    )
+    .unwrap();
+    let mut renderer = Renderer::new(&scene, &dir.0).unwrap();
+    let f = renderer.frame(0).unwrap();
+    assert_eq!(pixel(f, 32, 8), [255, 0, 0]);
+    assert!(pixel(f, 23, 16)[1] > 64);
+    assert_eq!(pixel(f, 41, 16), [0, 0, 0]);
+}
