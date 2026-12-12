@@ -195,3 +195,80 @@ impl<'a> Route<'a> {
         anyhow::bail!("empty motion path")
     }
 }
+
+pub(crate) struct Geometry<'a> {
+    original: Path,
+    bounds: skia_safe::Rect,
+    resolution: f32,
+    morph: Option<(&'a Value, Path)>,
+    reveal: Option<&'a Value>,
+    measured: Option<Measured>,
+}
+
+impl<'a> Geometry<'a> {
+    pub fn new(
+        original: Path,
+        morph: Option<&'a Morph>,
+        reveal: Option<&'a Value>,
+        resolution: f32,
+    ) -> Result<Self> {
+        check_bounds(&original)?;
+        let morph = if let Some(track) = morph {
+            let target = parse(&track.to)?;
+            ensure!(
+                original.is_interpolatable(&target),
+                "incompatible morph: path verbs and conic weights must match"
+            );
+            Some((&track.progress, target))
+        } else {
+            None
+        };
+        let measured = if reveal.is_some() && morph.is_none() {
+            Some(Measured::measure(&original, resolution)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            bounds: original.compute_tight_bounds(),
+            original,
+            resolution,
+            morph,
+            reveal,
+            measured,
+        })
+    }
+
+    pub fn bounds(&self) -> skia_safe::Rect {
+        self.bounds
+    }
+
+    pub fn sample(&self, t: Sample) -> Result<Path> {
+        let path = if let Some((progress, target)) = &self.morph {
+            self.original
+                .interpolate(target, 1. - progress.unit_sample(t)?)
+                .context("morph interpolation failed")?
+        } else {
+            self.original.clone()
+        };
+        if let Some(track) = self.reveal {
+            let fraction = track.unit_sample(t)?;
+            if fraction == 0. {
+                return Ok(Path::default());
+            }
+            if fraction < 1. {
+                return match &self.measured {
+                    Some(m) => m.prefix(fraction),
+                    None => {
+                        let measured = Measured::measure(&path, self.resolution)?;
+                        if measured.length == 0. {
+                            Ok(Path::default())
+                        } else {
+                            measured.prefix(fraction)
+                        }
+                    }
+                };
+            }
+        }
+        Ok(path)
+    }
+}
