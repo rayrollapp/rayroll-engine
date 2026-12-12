@@ -426,3 +426,100 @@ impl Drop for TemporaryOutput {
         let _ = fs::remove_file(&self.0);
     }
 }
+
+fn frame_bytes(width: u32, height: u32) -> Result<usize> {
+    ensure!(width > 0 && height > 0, "video size must be positive");
+    (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .context("RGBA frame size is too large")
+}
+
+fn seconds(time: f64) -> String {
+    format!("{time:.9}")
+}
+
+fn samples(time: f64) -> u64 {
+    (time * f64::from(AUDIO_RATE)).round() as u64
+}
+
+fn add_audio(command: &mut Command, base: &Path, scene: &crate::Scene) -> Result<()> {
+    let audio = &scene.audio;
+    let mut filters = String::new();
+    let mut mix_inputs = String::new();
+    for (index, track) in audio.iter().enumerate() {
+        let path = local_file(&base.join(&track.src))?;
+        let end = track.duration.map_or(scene.duration, |span| {
+            (track.start + span).min(scene.duration)
+        });
+        if track.trim > 0.0 {
+            command.arg("-ss").arg(seconds(track.trim));
+        }
+        command.arg("-i").arg(path);
+
+        let input = index + 1;
+        let delay = samples(track.start);
+        let volume = track.volume;
+        // atrim treats a duration rounded to zero as unlimited.
+        let length = samples(end) - delay;
+        filters.push_str(&format!(
+            "[{input}:a:0]aformat=sample_rates={AUDIO_RATE}:channel_layouts=stereo,\
+                 atrim=end_sample={length},asetpts=PTS-STARTPTS,\
+                 volume={volume},adelay={delay}S:all=1[a{input}];"
+        ));
+        mix_inputs.push_str(&format!("[a{input}]"));
+    }
+
+    command.args(["-map", "0:v:0"]);
+    if !audio.is_empty() {
+        let count = audio.len();
+        // Pad the fractional final frame with silence.
+        let total_samples = samples(f64::from(scene.frames()) / f64::from(scene.fps));
+        filters.push_str(&format!(
+            "{mix_inputs}amix=inputs={count}:duration=longest:dropout_transition=0:normalize=0,\
+                 apad=whole_len={total_samples},atrim=end_sample={total_samples}[audio]"
+        ));
+        command
+            .arg("-filter_complex")
+            .arg(filters)
+            .args(["-map", "[audio]", "-c:a", "aac", "-b:a", "192k"]);
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn hardware_export(
+    scene: &crate::Scene,
+    base: &Path,
+    output: &Path,
+    draw: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let video = TemporaryOutput::new(output)?;
+    // AVAssetWriter requires a fresh URL. Reserve a private directory with a
+    // unique name and write the video inside it.
+    let dir = video.0.with_extension("work");
+    fs::create_dir(&dir)?;
+    struct WorkDir(PathBuf);
+    impl Drop for WorkDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    let dir = WorkDir(dir);
+    let track = TemporaryOutput(dir.0.canonicalize()?.join("video.mp4"));
+    draw(&track.0)?;
+    if scene.audio.is_empty() {
+        return track.publish(output);
+    }
+    let mut command = ffmpeg();
+    command.args(["-y", "-i"]).arg(track.0.canonicalize()?);
+    add_audio(&mut command, base, scene)?;
+    command
+        .args(["-c:v", "copy", "-movflags", "+faststart", "-f", "mp4"])
+        .arg(&video.0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    MediaProcess::spawn(&mut command, "mux audio")?.check()?;
+    video.publish(output)
+}
