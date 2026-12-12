@@ -131,3 +131,22 @@ fn check_finds_the_first_failing_frame_of_computed_values() {
         "{message}"
     );
 }
+
+#[test]
+fn checked_scenes_render_every_frame() {
+    let spring = |from: f32, to: f32| json!({"from":from,"to":to,"spring":{"mass":1,"stiffness":200,"damping":2}});
+    let nodes = json!([
+        {"kind":"rectangle","repeat":4,"width":8,"height":8,"x":"=index*16","y":"=8*sin(TAU*time+index)+20"},
+        {"kind":"path","path":"M0 0H40","stroke":"#ffffff","stroke_width":2,"reveal":"=time-1"},
+        {"kind":"rectangle","width":8,"height":8,"opacity":spring(0.,1.),"x":spring(0.,40.)},
+        // These poles lie outside the frames on which the nodes are drawn.
+        {"kind":"rectangle","duration":0.4,"x":"=1/(time-0.5)"},
+        {"kind":"group","start":1.5,"children":[{"kind":"rectangle","fill":"=hsl(0,time*100,50)"}]},
+        {"kind":"rectangle","x":"=1/(time-0.55)","fill":"=hsl(360*progress,100,50)"}
+    ]);
+    let scene = checked(document(nodes), Path::new(".")).unwrap();
+    let mut renderer = Renderer::new(&scene, Path::new(".")).unwrap();
+    for frame in 0..scene.frames() {
+        renderer.frame(frame).unwrap();
+    }
+}
