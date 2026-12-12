@@ -74,3 +74,108 @@ fn font_size() -> Value {
 fn transition_duration() -> f64 {
     0.5
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("allOf" = [
+    {"if":{"properties":{"kind":{"const":"text"}}},"then":{"required":["text"],"properties":{"text":{"type":"string"}}}},
+    {"if":{"properties":{"kind":{"const":"path"}}},"then":{"required":["path"],"properties":{"path":{"type":"string","minLength":1}}}},
+    {"if":{"properties":{"kind":{"enum":["image","svg","video"]}}},"then":{"required":["src"],"properties":{"src":{"type":"string","minLength":1}}}},
+    {"if":{"properties":{"kind":{"const":"svg"}}},"else":{"properties":{"elements":{"maxItems":0}}}},
+    {"if":{"properties":{"kind":{"const":"path"}}},"else":{"properties":{"morph":{"type":"null"},"reveal":{"type":"null"}}}},
+    {"if":{"properties":{"kind":{"const":"group"}}},"else":{"properties":{"children":{"maxItems":0}}}}
+]))]
+pub struct Node {
+    pub id: Option<String>,
+    pub kind: Kind,
+    /// Repetition scope supplied by Director: [zero-based index, count].
+    pub instance: Option<[u32; 2]>,
+    /// A local node whose alpha clips this layer.
+    pub mask: Option<Box<Node>>,
+    #[serde(default)]
+    pub blend: Blend,
+    #[serde(default)]
+    pub children: Vec<Node>,
+    #[serde(default)]
+    #[schemars(range(min = 0))]
+    /// Seconds from the parent start. The end is exclusive.
+    pub start: f64,
+    pub duration: Option<f64>,
+    #[serde(default)]
+    pub x: Value,
+    #[serde(default)]
+    pub y: Value,
+    pub width: Option<Value>,
+    pub height: Option<Value>,
+    #[serde(default = "one")]
+    pub scale: Value,
+    #[serde(default)]
+    /// Clockwise degrees around the normalized anchor.
+    pub rotation: Value,
+    #[serde(default)]
+    /// Degrees about the X axis. Positive angles bring the bottom edge forward.
+    pub tilt_x: Value,
+    #[serde(default)]
+    /// Degrees about the Y axis. Positive angles bring the left edge forward.
+    pub tilt_y: Value,
+    #[serde(default)]
+    /// Depth in pixels toward the viewer. Siblings still paint in document order.
+    pub z: Value,
+    #[serde(default = "one")]
+    pub opacity: Value,
+    #[serde(default = "center")]
+    #[schemars(range(min = 0, max = 1))]
+    pub anchor_x: f32,
+    #[serde(default = "center")]
+    #[schemars(range(min = 0, max = 1))]
+    pub anchor_y: f32,
+    #[serde(default = "white")]
+    pub fill: ColorTrack,
+    pub gradient: Option<Gradient>,
+    pub stroke: Option<ColorTrack>,
+    #[serde(default)]
+    #[schemars(range(min = 0))]
+    pub stroke_width: f32,
+    #[serde(default)]
+    pub radius: Value,
+    #[serde(default)]
+    pub blur: Value,
+    #[serde(default)]
+    pub clip: bool,
+    #[serde(default)]
+    pub layout: Layout,
+    #[serde(default)]
+    #[schemars(range(min = 0))]
+    pub gap: f32,
+    #[serde(default)]
+    #[schemars(range(min = 0))]
+    pub padding: f32,
+    #[serde(default)]
+    pub align: Align,
+    #[serde(default)]
+    pub justify: Align,
+    pub text: Option<String>,
+    #[serde(default = "font_family")]
+    #[schemars(extend("pattern" = NO_NUL_PATTERN))]
+    pub font: String,
+    #[serde(default = "font_size")]
+    pub font_size: Value,
+    #[serde(default)]
+    pub bold: bool,
+    /// Local asset path relative to the scene file.
+    pub src: Option<String>,
+    #[serde(default)]
+    #[schemars(range(min = 0))]
+    pub trim: f64,
+    #[schemars(extend("pattern" = NO_NUL_PATTERN))]
+    pub path: Option<String>,
+    /// The anchor follows this route relative to the layout origin. Unsized paths use their own bounds.
+    pub motion_path: Option<crate::paths::MotionPath>,
+    pub morph: Option<crate::paths::Morph>,
+    /// Visible path-length fraction. Use a transparent fill for a stroke reveal.
+    pub reveal: Option<Value>,
+    #[serde(default)]
+    pub elements: Vec<crate::svg::Element>,
+    pub enter: Option<Transition>,
+    pub exit: Option<Transition>,
+}
