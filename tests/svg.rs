@@ -262,3 +262,20 @@ fn reveal_keeps_round_dots_in_sequence() {
         assert_eq!(pixel(f, 48, 8)[0], second);
     }
 }
+
+#[test]
+fn unsized_path_uses_its_own_bounds_for_the_moving_anchor() {
+    let s = common::scene(
+        json!([{"kind":"path","path":"M4 6 h10 v10 h-10 Z",
+        "motion_path":{"path":"M10 12 H50","progress":progress()}}]),
+        64,
+        10,
+        1.,
+    );
+    let mut r = Renderer::new(&s, std::path::Path::new(".")).unwrap();
+    for (i, x) in [(0, 10), (4, 30), (8, 50)] {
+        let f = r.frame(i).unwrap();
+        assert_eq!(pixel(f, x, 12), [255; 3]);
+        assert_eq!(pixel(f, x + 6, 12), [0; 3]);
+    }
+}
