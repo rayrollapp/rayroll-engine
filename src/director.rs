@@ -331,3 +331,122 @@ impl<'a> Expansion<'a> {
         Ok(())
     }
 }
+
+fn expand_nodes(nodes: &mut [Value], lib: &Library, base: &Path, delay: f64) -> Result<()> {
+    motion::stagger(nodes, delay)?;
+    for (i, item) in nodes.iter_mut().enumerate() {
+        let node = item
+            .as_object_mut()
+            .with_context(|| format!("node {i} must be an object"))?;
+        assets::resolve(node, &lib.assets, base, false)?;
+        if let Some(name) = node.remove("motion") {
+            let key = name.as_str().context("motion must be a name")?;
+            lookup(&lib.motions, key, "motion")?.apply(node)?;
+        }
+        for key in ["enter", "exit"] {
+            if let Some(spec) = node.get_mut(key).filter(|v| v.is_string()) {
+                *spec = serde_json::to_value(transition(spec.take(), lib)?)?;
+            }
+        }
+        if let Some(mask) = node.get_mut("mask").filter(|m| !m.is_null()) {
+            expand_nodes(std::slice::from_mut(mask), lib, base, 0.).context("mask")?;
+        }
+        let stagger = node.remove("stagger");
+        if stagger.is_some() {
+            ensure!(
+                node.get("kind").and_then(Value::as_str) == Some("group")
+                    && node.contains_key("children"),
+                "stagger requires a group with children"
+            );
+        }
+        if let Some(children) = node.get_mut("children") {
+            let delay = stagger
+                .map(serde_json::from_value)
+                .transpose()?
+                .unwrap_or(0.);
+            expand_nodes(
+                children.as_array_mut().context("expected children array")?,
+                lib,
+                base,
+                delay,
+            )
+            .with_context(|| format!("children of node {i}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn audio(
+    tracks: &mut [Value],
+    lib: &Library,
+    base: &Path,
+    offset: f64,
+    duration: f64,
+) -> Result<()> {
+    for track in tracks {
+        let obj = track.as_object_mut().context("expected an audio object")?;
+        assets::resolve(obj, &lib.assets, base, true)?;
+        let start = number(obj.get("start"), 0., "audio start")?;
+        ensure!(
+            (0.0..duration).contains(&start),
+            "audio starts outside its shot"
+        );
+        let span = number(
+            obj.get("duration").filter(|v| !v.is_null()),
+            duration - start,
+            "audio duration",
+        )?;
+        obj.insert("start".into(), json!(offset + start));
+        obj.insert("duration".into(), json!(span.min(duration - start)));
+    }
+    Ok(())
+}
+
+impl Entry {
+    fn expand(self, lib: &Library, globals: &Params) -> Result<Shot> {
+        let mut fields = if let Some(name) = self.template {
+            lookup(&lib.templates, &name, "template")?.clone()
+        } else {
+            Map::new()
+        };
+        for (name, value) in [
+            ("duration", self.duration),
+            ("background", self.background),
+            ("stagger", self.stagger),
+            ("transition", self.transition),
+            ("nodes", self.nodes.map(Value::Array)),
+            ("audio", self.audio.map(Value::Array)),
+        ] {
+            if let Some(value) = value {
+                fields.insert(name.into(), value);
+            }
+        }
+        let mut scope = globals.clone();
+        scope.extend(self.params);
+        let mut raw = Value::Object(fields);
+        substitute(&mut raw, &scope)?;
+        let shot: Shot = serde_json::from_value(raw)?;
+        positive(shot.duration, "shot duration")?;
+        Ok(shot)
+    }
+}
+
+fn load_library(source: Option<Source>, base: &Path) -> Result<Library> {
+    let lib = match source {
+        Some(Source::File(path)) => {
+            let file = base.join(path);
+            let mut lib: Library = serde_json::from_slice(
+                &fs::read(&file).with_context(|| format!("read {}", file.display()))?,
+            )
+            .context("parse library")?;
+            assets::prepare(&mut lib.assets, file.parent().unwrap_or(base))?;
+            lib
+        }
+        Some(Source::Inline(mut lib)) => {
+            assets::prepare(&mut lib.assets, base)?;
+            lib
+        }
+        None => Library::default(),
+    };
+    Ok(lib)
+}
