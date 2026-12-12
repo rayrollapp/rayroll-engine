@@ -525,3 +525,467 @@ impl Value {
         Ok(())
     }
 }
+
+impl Scene {
+    pub(crate) fn clock(&self, seconds: f64) -> Sample {
+        Sample {
+            duration: self.duration,
+            canvas: (self.width, self.height),
+            ..Sample::new(seconds)
+        }
+    }
+    // The renderer's clock on every frame that draws the last node of a chain.
+    fn samples<'a>(&'a self, chain: &'a [&'a Node]) -> impl Iterator<Item = (u32, Sample)> + 'a {
+        let fps = f64::from(self.fps);
+        let (mut start, mut end) = (0., self.duration);
+        for node in chain {
+            start += node.start;
+            end = node.duration.map_or(end, |d| end.min(start + d));
+        }
+        let first = ((start * fps) as u32).saturating_sub(1);
+        let last = ((end * fps).ceil() as u32).saturating_add(1);
+        (first..last.min(self.frames())).filter_map(move |i| {
+            let mut local = (self.clock(f64::from(i) / fps), self.duration);
+            for node in chain {
+                local = node.local_sample(local.0, local.1)?;
+            }
+            Some((i, local.0))
+        })
+    }
+
+    pub fn frames(&self) -> u32 {
+        let frames = self.duration * f64::from(self.fps);
+        // Round only floating-point noise at a frame boundary.
+        let nearest = frames.round();
+        if nearest > 0. && (frames - nearest).abs() <= 4. * f64::EPSILON * frames {
+            nearest as u32
+        } else {
+            frames.ceil() as u32
+        }
+    }
+
+    pub fn validate(&self, base: &Path) -> Result<()> {
+        self.inspect(base, false)
+    }
+
+    /// Validate, then sample computed values on every frame, as an export draws them.
+    pub fn validate_frames(&self, base: &Path) -> Result<()> {
+        self.inspect(base, true)
+    }
+
+    fn inspect(&self, base: &Path, frames: bool) -> Result<()> {
+        ensure!(
+            [self.width, self.height]
+                .into_iter()
+                .all(|side| (2..=MAX_SIDE).contains(&side) && side.is_multiple_of(2)),
+            "width and height must be even numbers between 2 and {MAX_SIDE}"
+        );
+        ensure!(
+            self.width * self.height <= MAX_PIXELS,
+            "canvas area exceeds {MAX_PIXELS} pixels"
+        );
+        ensure!(
+            (1..=MAX_FPS).contains(&self.fps),
+            "fps must be between 1 and {MAX_FPS}"
+        );
+        ensure!(
+            self.duration > 0.0 && self.duration * f64::from(self.fps) <= f64::from(u32::MAX),
+            "duration must be positive and fit within the frame limit"
+        );
+        positive(self.focal_distance, "focal_distance")?;
+        self.background
+            .validate(self.clock(0.))
+            .context("background")?;
+        if frames && self.background.timed() {
+            for (frame, t) in self.samples(&[]) {
+                self.background
+                    .sample(t)
+                    .with_context(|| format!("background: frame {frame}"))?;
+            }
+        }
+        let mut pass = Pass {
+            ids: HashSet::new(),
+            chain: Vec::new(),
+            frames,
+        };
+        let size = (self.width as f32, self.height as f32);
+        for (i, node) in self.nodes.iter().enumerate() {
+            node.validate(self, base, self.clock(0.), size, &mut pass)
+                .with_context(|| format!("nodes[{i}]"))?;
+        }
+        for (i, audio) in self.audio.iter().enumerate() {
+            validate_audio(audio, base, self.duration).with_context(|| format!("audio[{i}]"))?;
+        }
+        Ok(())
+    }
+}
+
+/// State shared by one validation pass.
+struct Pass<'a> {
+    ids: HashSet<&'a str>,
+    /// The node being validated and its ancestors, which define its clock.
+    chain: Vec<&'a Node>,
+    /// Sample computed values on every frame instead of only at time 0.
+    frames: bool,
+}
+
+pub(crate) fn inner_size((w, h): (f32, f32), padding: f32) -> (f32, f32) {
+    ((w - 2. * padding).max(0.), (h - 2. * padding).max(0.))
+}
+
+impl Node {
+    pub(crate) fn check_dynamic(&self, t: Sample) -> Result<()> {
+        for (name, range, field) in PROPERTIES {
+            if let Some(v @ (Value::Expression(_) | Value::Spring(_))) = field(self) {
+                v.checked(t, name, range)?;
+            }
+        }
+        if let Some(g) = &self.gradient {
+            g.angle.checked(t, "gradient angle", UNBOUNDED)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn size_with(
+        &self,
+        (w, h): (f32, f32),
+        sample: impl Fn(&Value) -> f32,
+    ) -> (f32, f32) {
+        (
+            self.width.as_ref().map_or(w, &sample).max(0.),
+            self.height.as_ref().map_or(h, sample).max(0.),
+        )
+    }
+
+    pub(crate) fn media_path(&self, base: &Path) -> Result<std::path::PathBuf> {
+        let src = self.src.as_deref().context("missing src")?;
+        not_blank(src, "src")?;
+        local_file(&base.join(src))
+    }
+
+    pub fn local_time(&self, parent_time: f64, parent_duration: f64) -> Option<(f64, f64)> {
+        self.local_sample(Sample::new(parent_time), parent_duration)
+            .map(|(t, d)| (t.seconds, d))
+    }
+
+    pub(crate) fn local_sample(
+        &self,
+        parent: Sample,
+        parent_duration: f64,
+    ) -> Option<(Sample, f64)> {
+        if !parent.reached(self.start) || parent.reached(parent_duration) {
+            return None;
+        }
+        let duration = self.duration.unwrap_or(parent_duration - self.start);
+        let local = Sample {
+            seconds: (parent.seconds - self.start).max(0.),
+            duration,
+            instance: self.instance.unwrap_or(parent.instance),
+            ..parent
+        };
+        (!local.reached(duration)).then_some((local, duration))
+    }
+
+    // Layout, projection and the camera-plane check must agree on the anchor box.
+    pub(crate) fn anchor_box(
+        &self,
+        (w, h): (f32, f32),
+        path: Option<skia_safe::Rect>,
+    ) -> skia_safe::Rect {
+        let mut rect = skia_safe::Rect::from_wh(w, h);
+        if self.motion_path.is_some()
+            && let Some(bounds) = path
+        {
+            if self.width.is_none() {
+                rect.left = bounds.left;
+                rect.right = bounds.right;
+            }
+            if self.height.is_none() {
+                rect.top = bounds.top;
+                rect.bottom = bounds.bottom;
+            }
+        }
+        rect
+    }
+
+    // Project a plane centered at the anchor. Rotate X then Y, with positive Z
+    // toward the viewer. The homogeneous denominator is affine, so its minimum
+    // on a rectangle occurs at a corner. Keep at least 1/1024 of the focal distance.
+    pub(crate) fn projection(
+        &self,
+        t: Sample,
+        focal: f32,
+        (w, h): (f32, f32),
+        scale: f32,
+    ) -> Result<Option<[f32; 9]>> {
+        let (x, y, z) = (
+            self.tilt_x.sample(t),
+            self.tilt_y.sample(t),
+            self.z.sample(t),
+        );
+        if x == 0. && y == 0. && z == 0. {
+            return Ok(None);
+        }
+        let (sx, cx) = x.to_radians().sin_cos();
+        let (sy, cy) = y.to_radians().sin_cos();
+        let distance = focal - z;
+        let minimum = |slope: f32, extent: f32, anchor: f32| {
+            let delta = slope * scale * extent;
+            delta.min(0.) - delta * anchor
+        };
+        let nearest =
+            distance + minimum(sy, w, self.anchor_x) + minimum(-sx * cy, h, self.anchor_y);
+        ensure!(
+            nearest.is_finite() && nearest > 0. && nearest >= focal / 1024.,
+            "projection reaches the near plane at {:.4}s, reduce z or tilt, or increase focal_distance",
+            t.seconds
+        );
+        let zoom = focal / distance;
+        let matrix = [
+            cy * zoom,
+            sx * sy * zoom,
+            0.,
+            0.,
+            cx * zoom,
+            0.,
+            sy / distance,
+            -sx * cy / distance,
+            1.,
+        ];
+        ensure!(matrix.iter().all(|v| v.is_finite()), "invalid projection");
+        Ok(Some(matrix))
+    }
+
+    // Path and SVG element tracks, which lie outside the property table.
+    fn outer_tracks(&self) -> impl Iterator<Item = Track<'_>> {
+        crate::paths::tracks("", &self.motion_path, &self.morph, &self.reveal)
+            .chain(self.elements.iter().flat_map(|e| e.tracks()))
+    }
+
+    // Validation sees time 0. An export also judges values that follow the clock
+    // on every frame this node is drawn, with the renderer's own samples.
+    fn sweep(
+        &self,
+        scene: &Scene,
+        chain: &[&Node],
+        project: impl Fn(Sample) -> Result<()>,
+    ) -> Result<()> {
+        let gradient = self.gradient.as_ref();
+        let tracks: Vec<Track> = PROPERTIES
+            .iter()
+            .filter_map(|(name, range, field)| Some(("", *name, range, field(self)?)))
+            .chain(gradient.map(|g| ("", "gradient angle", UNBOUNDED, &g.angle)))
+            .chain(self.outer_tracks())
+            .filter(|track| track.3.timed())
+            .collect();
+        let colors: Vec<_> = [
+            ("fill", Some(&self.fill)),
+            ("stroke", self.stroke.as_ref()),
+            ("gradient.from", gradient.map(|g| &g.from)),
+            ("gradient.to", gradient.map(|g| &g.to)),
+        ]
+        .into_iter()
+        .filter_map(|(name, color)| Some((name, color.filter(|c| c.timed())?)))
+        .collect();
+        let projected = tracks.iter().any(|track| {
+            track.0.is_empty()
+                && ["tilt_x", "tilt_y", "z", "scale", "width", "height"].contains(&track.1)
+        });
+        if tracks.is_empty() && colors.is_empty() {
+            return Ok(());
+        }
+        for (frame, t) in scene.samples(chain) {
+            let drawn = || -> Result<()> {
+                for track in &tracks {
+                    check_track(track, t)?;
+                }
+                for (name, color) in &colors {
+                    color.sample(t).context(*name)?;
+                }
+                if projected { project(t) } else { Ok(()) }
+            };
+            drawn().with_context(|| format!("frame {frame}"))?;
+        }
+        Ok(())
+    }
+
+    fn validate<'a>(
+        &'a self,
+        scene: &Scene,
+        base: &Path,
+        parent: Sample,
+        available: (f32, f32),
+        pass: &mut Pass<'a>,
+    ) -> Result<()> {
+        let parent_duration = parent.duration;
+        if let Some([i, count]) = self.instance {
+            ensure!(i < count, "invalid repeat instance");
+        }
+        if let Some(id) = &self.id {
+            not_blank(id, "id")?;
+            ensure!(pass.ids.insert(id), "duplicate node id {id:?}");
+        }
+        ensure!(
+            self.start >= 0.0 && self.start < parent_duration,
+            "start must be within parent duration"
+        );
+        let duration = self.duration.unwrap_or(parent_duration - self.start);
+        ensure!(
+            duration > 0.0 && self.start + duration <= parent_duration + TIME_EPSILON,
+            "duration must be positive and fit within parent"
+        );
+        let clock = Sample {
+            duration,
+            instance: self.instance.unwrap_or(parent.instance),
+            ..parent
+        };
+        for (name, transition) in [("enter", &self.enter), ("exit", &self.exit)] {
+            if let Some(transition) = transition {
+                transition
+                    .validate(Some(duration))
+                    .with_context(|| format!("{name} transition"))?;
+            }
+        }
+        for (name, range, field) in PROPERTIES {
+            if let Some(value) = field(self) {
+                value.validate(duration, name, range)?;
+            }
+        }
+        self.check_dynamic(clock)?;
+        for (name, value) in [("anchor_x", self.anchor_x), ("anchor_y", self.anchor_y)] {
+            ensure!(
+                (0.0..=1.0).contains(&value),
+                "{name} must be between 0 and 1"
+            );
+        }
+        for (name, value) in [
+            ("stroke_width", self.stroke_width),
+            ("gap", self.gap),
+            ("padding", self.padding),
+        ] {
+            nonnegative(value, name)?;
+            ensure!(
+                value <= MAX_COORDINATE,
+                "{name} exceeds the coordinate limit"
+            );
+        }
+        self.fill.validate(clock).context("fill")?;
+        if let Some(stroke) = &self.stroke {
+            stroke.validate(clock).context("stroke")?;
+        }
+        if let Some(gradient) = &self.gradient {
+            gradient.from.validate(clock).context("gradient.from")?;
+            gradient.to.validate(clock).context("gradient.to")?;
+            gradient
+                .angle
+                .validate(duration, "gradient angle", &(f32::MIN..=f32::MAX))?;
+        }
+        nonnegative(self.trim, "trim")?;
+        ensure!(
+            self.elements.is_empty() || self.kind == Kind::Svg,
+            "elements requires an SVG node"
+        );
+        crate::svg::validate(&self.elements, duration)?;
+        ensure!(
+            self.kind == Kind::Path || (self.morph.is_none() && self.reveal.is_none()),
+            "morph and reveal require a path node"
+        );
+        crate::paths::validate(
+            duration,
+            self.motion_path.as_ref(),
+            self.morph.as_ref(),
+            self.reveal.as_ref(),
+        )?;
+        for track in self.outer_tracks() {
+            check_track(&track, clock)?;
+        }
+        match self.kind {
+            Kind::Image | Kind::Video | Kind::Svg => {
+                self.media_path(base)?;
+            }
+            Kind::Text => {
+                ensure!(self.text.is_some(), "missing text");
+                not_blank(&self.font, "font")?;
+            }
+            Kind::Path => {
+                not_blank(self.path.as_deref().context("missing path")?, "SVG path")?;
+            }
+            _ => {}
+        }
+        ensure!(
+            self.kind == Kind::Group || self.children.is_empty(),
+            "only groups can contain children"
+        );
+        // Preflight authored poses. Auto text metrics, animated parent sizes and
+        // intermediate poses are checked with exact bounds after layout.
+        let fallback = if self.kind == Kind::Text {
+            (0., 0.)
+        } else {
+            available
+        };
+        let moving_path = if self.kind == Kind::Path
+            && self.motion_path.is_some()
+            && (self.width.is_none() || self.height.is_none())
+        {
+            Some(
+                crate::paths::parse(self.path.as_deref().context("missing path")?)?
+                    .compute_tight_bounds(),
+            )
+        } else {
+            None
+        };
+        let check = |t: Sample| {
+            let size = self.size_with(fallback, |v| v.sample(t));
+            let rect = self.anchor_box(size, moving_path);
+            self.projection(
+                t,
+                scene.focal_distance,
+                (rect.width(), rect.height()),
+                self.scale.sample(t).max(0.),
+            )
+            .map(|_| ())
+        };
+        check(clock)?;
+        for track in [
+            Some(&self.tilt_x),
+            Some(&self.tilt_y),
+            Some(&self.z),
+            Some(&self.scale),
+            self.width.as_ref(),
+            self.height.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Value::Keyframes(keys) = track {
+                for key in keys {
+                    check(Sample {
+                        seconds: key.time,
+                        ..clock
+                    })?;
+                }
+            }
+        }
+        pass.chain.push(self);
+        if pass.frames {
+            self.sweep(scene, &pass.chain, check)?;
+        }
+        // Animated extents are unknown until layout. Check them again when painting.
+        let fixed = self.size_with(fallback, |v| match v {
+            Value::Constant(size) => *size,
+            _ => 0.,
+        });
+        if let Some(mask) = &self.mask {
+            mask.validate(scene, base, clock, fixed, pass)
+                .context("mask")?;
+        }
+        let child_size = inner_size(fixed, self.padding);
+        for (i, child) in self.children.iter().enumerate() {
+            child
+                .validate(scene, base, clock, child_size, pass)
+                .with_context(|| format!("children[{i}]"))?;
+        }
+        pass.chain.pop();
+        Ok(())
+    }
+}
