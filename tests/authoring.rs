@@ -79,3 +79,24 @@ fn blends_and_animated_gradient() {
     let f = r.frame(5).unwrap();
     assert!(pixel(f, 58, 2)[1] > 222 && pixel(f, 33, 61)[2] > 222);
 }
+
+#[test]
+fn spring_regimes_and_arithmetic_are_seekable() {
+    for damping in [0., 8., 20., 30.] {
+        let track: velora::scene::Value = serde_json::from_value(json!({
+            "from":2,"to":12,"spring":{"mass":1,"stiffness":100,"damping":damping,"velocity":3}
+        }))
+        .unwrap();
+        let middle = track.at(0.4);
+        assert!((track.at(0.) - 2.).abs() < 0.0001);
+        assert_eq!(track.at(0.4), middle);
+        if damping == 0. {
+            assert!(middle > 12.);
+        } else {
+            assert!((track.at(6.) - 12.).abs() < 0.001);
+        }
+    }
+    let track: velora::scene::Value =
+        serde_json::from_value(json!("=2+3*4%7-sin(TAU*time)+abs(-2)")).unwrap();
+    assert_eq!(track.at(0.25), 8.);
+}
