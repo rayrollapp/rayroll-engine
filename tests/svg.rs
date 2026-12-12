@@ -98,3 +98,22 @@ fn pivot_follows_distance_and_tangent_on_both_paths() {
         assert_eq!(pixel(renderer.frame(0).unwrap(), 14, 10), [255; 3]);
     }
 }
+
+#[test]
+fn isolated_instances_of_one_file() {
+    let (dir, mut s) = fixture(
+        r#"<circle id="dot" cx="6" cy="6" r="4" fill="red"/>"#,
+        json!([{"target":"#dot","x":20}]),
+    );
+    s.nodes.push(
+        serde_json::from_value(
+            json!({"kind":"svg","src":"world.svg","elements":[{"target":"#dot","y":20}]}),
+        )
+        .unwrap(),
+    );
+    let mut r = Renderer::new(&s, &dir.0).unwrap();
+    let frame = r.frame(0).unwrap();
+    assert_eq!(pixel(frame, 6, 26), [255, 0, 0]);
+    assert_eq!(pixel(frame, 26, 6), [255, 0, 0]);
+    assert_eq!(pixel(frame, 26, 26), [0, 0, 0]);
+}
