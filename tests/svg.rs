@@ -363,3 +363,17 @@ fn nested_scaled_groups_measure_in_display_pixels() {
     assert!(pixel(pixels, 23, 16)[1] > 100);
     assert_eq!(pixel(pixels, 41, 16), [0, 0, 0]);
 }
+
+#[test]
+fn close_only_dots_follow_the_reveal_front() {
+    let (dir, scene) = fixture(
+        r#"<path id="p" d="M8 8Z M8 20H40 M48 8Z M8 32H40"
+        stroke="white" stroke-linecap="round" stroke-width="6" fill="none"/>"#,
+        json!([{"target":"#p","reveal":progress()}]),
+    );
+    let mut renderer = Renderer::new(&scene, &dir.0).unwrap();
+    for (frame, a, b) in [(0, 0, 0), (2, 255, 0), (6, 255, 255), (2, 255, 0)] {
+        let pixels = renderer.frame(frame).unwrap();
+        assert_eq!([pixel(pixels, 8, 8)[0], pixel(pixels, 48, 8)[0]], [a, b]);
+    }
+}
