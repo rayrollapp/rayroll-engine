@@ -302,3 +302,26 @@ fn static_legacy_xml_preserves_declared_defaults_and_editor_prefixes() {
         );
     }
 }
+
+#[test]
+fn only_target_ids_must_be_unique_and_common_encodings_work() {
+    let (dir, s) = fixture("", json!([{"target":"#live","x":8}]));
+    let body = r#"<svg width="64" height="64"><g id="unused"/><g id="unused"/><title>café</title><rect id="live" width="8" height="8" fill="red"/></svg>"#;
+    let latin = format!(r#"<?xml version="1.0" encoding="ISO-8859-1"?>{body}"#);
+    for bytes in [
+        body.as_bytes().to_vec(),
+        latin.chars().map(|c| c as u8).collect(),
+        std::iter::once(0xfeff)
+            .chain(body.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+        std::iter::once(0xfeff)
+            .chain(body.encode_utf16())
+            .flat_map(u16::to_be_bytes)
+            .collect(),
+    ] {
+        std::fs::write(dir.0.join("world.svg"), bytes).unwrap();
+        let mut r = Renderer::new(&s, &dir.0).unwrap();
+        assert_eq!(pixel(r.frame(0).unwrap(), 12, 4), [255, 0, 0]);
+    }
+}
