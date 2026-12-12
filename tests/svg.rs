@@ -279,3 +279,26 @@ fn unsized_path_uses_its_own_bounds_for_the_moving_anchor() {
         assert_eq!(pixel(f, x + 6, 12), [0; 3]);
     }
 }
+
+#[test]
+fn static_legacy_xml_preserves_declared_defaults_and_editor_prefixes() {
+    let (dir, s) = fixture("", json!([]));
+    let file = dir.0.join("world.svg");
+    for (header, extra, fill) in [
+        ("", "<sodipodi:tag/><!-- href -->", "fill='red'"),
+        (
+            "<!DOCTYPE svg [<!ATTLIST rect fill CDATA 'red'>]>",
+            "<!-- href -->",
+            "",
+        ),
+        ("<!DOCTYPE svg>", "<!-- <!ENTITY -->", "fill='red'"),
+    ] {
+        std::fs::write(&file,format!(r#"{header}<svg width="64" height="64" xmlns="http://www.w3.org/2000/svg">{extra}<rect width="32" height="32" {fill}/></svg>"#)).unwrap();
+        let mut r = Renderer::new(&s, &dir.0).unwrap();
+        assert_eq!(
+            pixel(r.frame(0).unwrap(), 5, 5),
+            [255, 0, 0],
+            "{header} {extra}"
+        );
+    }
+}
