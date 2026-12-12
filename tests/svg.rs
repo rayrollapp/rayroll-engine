@@ -325,3 +325,22 @@ fn only_target_ids_must_be_unique_and_common_encodings_work() {
         assert_eq!(pixel(r.frame(0).unwrap(), 12, 4), [255, 0, 0]);
     }
 }
+
+#[test]
+fn bad_path_reports_node_and_extreme_geometry_fails_preflight() {
+    for data in ["bad path", "M0 0 L1e35 1e35"] {
+        let s = common::scene(
+            json!([{"kind":"group"},{"kind":"path","path":data}]),
+            64,
+            10,
+            1.,
+        );
+        let err = Renderer::new(&s, std::path::Path::new(".")).err().unwrap();
+        assert!(format!("{err:#}").contains("path node 1"), "{err:#}");
+    }
+    let (dir, s) = fixture(
+        r#"<g id="g"/>"#,
+        json!([{"target":"#g","pivot":[1e35,1e35],"scale":1e35}]),
+    );
+    assert!(Renderer::new(&s, &dir.0).is_err());
+}
