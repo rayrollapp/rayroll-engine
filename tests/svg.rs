@@ -117,3 +117,23 @@ fn isolated_instances_of_one_file() {
     assert_eq!(pixel(frame, 26, 6), [255, 0, 0]);
     assert_eq!(pixel(frame, 26, 26), [0, 0, 0]);
 }
+
+#[test]
+fn invalid_svg_tracks_fail_before_rendering() {
+    let body = r#"<circle id="dot" r="2"/><path id="p" d="M0 0 L4 4"/><defs id="defs"/>"#;
+    for tracks in [
+        json!([{"target":"#missing"}]),
+        json!([{"target":"dot"}]),
+        json!([{"target":"#dot"},{"target":"#dot"}]),
+        json!([{"target":"#dot","opacity":1.1}]),
+        json!([{"target":"#dot","reveal":0.5}]),
+        json!([{"target":"#p","morph":{"to":"M0 0 Q10 10 20 5","progress":0.5}}]),
+        json!([{"target":"#p","motion_path":{"path":"M0 0 L0 0","progress":1}}]),
+        json!([{"target":"#defs"}]),
+    ] {
+        let (dir, s) = fixture(body, tracks.clone());
+        assert!(Renderer::new(&s, &dir.0).is_err(), "{tracks}");
+    }
+    let (dir, s) = fixture(r#"<g id="a"/><g id="a"/>"#, json!([{"target":"#a"}]));
+    assert!(Renderer::new(&s, &dir.0).is_err());
+}
