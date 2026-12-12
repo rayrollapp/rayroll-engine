@@ -369,3 +369,159 @@ impl Sample {
         }
     }
 }
+
+// The selector binds each preset name and range to its actual scene field.
+type Property = (
+    &'static str,
+    RangeInclusive<f32>,
+    fn(&Node) -> Option<&Value>,
+);
+// Beyond 2^24, adjacent pixel coordinates are indistinguishable in Skia's f32 geometry.
+pub(crate) const MAX_COORDINATE: f32 = (1 << 24) as f32;
+const SIGNED: RangeInclusive<f32> = -MAX_COORDINATE..=MAX_COORDINATE;
+const NONNEGATIVE: RangeInclusive<f32> = 0.0..=MAX_COORDINATE;
+pub(crate) const UNBOUNDED: &RangeInclusive<f32> = &(f32::MIN..=f32::MAX);
+/// An animated number: its SVG target or "", its name, the range of a constant and the value.
+pub(crate) type Track<'a> = (&'a str, &'static str, &'a RangeInclusive<f32>, &'a Value);
+
+fn check_track((owner, name, range, value): &Track, t: Sample) -> Result<f32> {
+    let space = if owner.is_empty() { "" } else { " " };
+    value.checked(t, format_args!("{owner}{space}{name}"), range)
+}
+pub(crate) const PROPERTIES: &[Property] = &[
+    ("x", SIGNED, |n| Some(&n.x)),
+    ("y", SIGNED, |n| Some(&n.y)),
+    ("width", NONNEGATIVE, |n| n.width.as_ref()),
+    ("height", NONNEGATIVE, |n| n.height.as_ref()),
+    ("rotation", f32::MIN..=f32::MAX, |n| Some(&n.rotation)),
+    ("tilt_x", f32::MIN..=f32::MAX, |n| Some(&n.tilt_x)),
+    ("tilt_y", f32::MIN..=f32::MAX, |n| Some(&n.tilt_y)),
+    ("z", SIGNED, |n| Some(&n.z)),
+    ("scale", NONNEGATIVE, |n| Some(&n.scale)),
+    ("opacity", 0.0..=1.0, |n| Some(&n.opacity)),
+    ("radius", NONNEGATIVE, |n| Some(&n.radius)),
+    ("blur", NONNEGATIVE, |n| Some(&n.blur)),
+    ("font_size", f32::MIN_POSITIVE..=MAX_COORDINATE, |n| {
+        Some(&n.font_size)
+    }),
+];
+
+pub(crate) fn property_range(name: &str) -> Result<&'static RangeInclusive<f32>> {
+    PROPERTIES
+        .iter()
+        .find(|p| p.0 == name)
+        .map(|p| &p.1)
+        .with_context(|| format!("unsupported motion property {name:?}"))
+}
+
+impl Value {
+    pub(crate) fn maximum(&self, fallback: f32) -> f32 {
+        match self {
+            Self::Constant(v) => *v,
+            Self::Expression(_) => fallback,
+            Self::Spring(s) => s.from.max(s.to),
+            Self::Keyframes(keys) => keys.iter().map(|k| k.value).fold(0., f32::max),
+        }
+    }
+
+    pub fn at(&self, t: f64) -> f32 {
+        self.sample(Sample::new(t))
+    }
+
+    /// Whether validity can change between frames of one node.
+    pub(crate) fn timed(&self) -> bool {
+        match self {
+            Self::Expression(e) => e.timed(),
+            Self::Spring(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Sample for drawing. An expression must stay within the range of a
+    /// constant. A spring may overshoot it within the coordinate limit.
+    pub(crate) fn checked(
+        &self,
+        t: Sample,
+        name: impl std::fmt::Display,
+        range: &RangeInclusive<f32>,
+    ) -> Result<f32> {
+        let x = self.sample(t);
+        let valid = match self {
+            Self::Expression(_) => range.contains(&x),
+            Self::Spring(_) => range.contains(&x) || x.abs() <= MAX_COORDINATE,
+            _ => x.is_finite(),
+        };
+        if let (false, Self::Expression(e)) = (valid, self) {
+            e.validate().with_context(|| name.to_string())?;
+        }
+        ensure!(valid, "invalid {name} value {x} at {}s", t.seconds as f32);
+        Ok(x)
+    }
+
+    pub(crate) fn unit_sample(&self, time: Sample) -> Result<f32> {
+        let x = self.sample(time);
+        ensure!(
+            x.is_finite(),
+            "nonfinite animation value at {}s",
+            time.seconds
+        );
+        Ok(x.clamp(0., 1.))
+    }
+
+    pub(crate) fn sample(&self, time: Sample) -> f32 {
+        let keys = match self {
+            Self::Constant(value) => return *value,
+            Self::Expression(e) => return e.sample(time) as f32,
+            Self::Spring(s) => return s.sample(time.seconds),
+            Self::Keyframes(keys) => keys,
+        };
+        let right = keys.partition_point(|key| time.reached(key.time));
+        if right == 0 {
+            return keys.first().map_or(0.0, |key| key.value);
+        }
+        let a = &keys[right - 1];
+        let Some(b) = keys.get(right) else {
+            return a.value;
+        };
+        let progress = a
+            .easing
+            .sample((time.seconds - a.time).max(0.) / (b.time - a.time));
+        (f64::from(a.value) * (1.0 - progress) + f64::from(b.value) * progress) as f32
+    }
+
+    pub(crate) fn validate(
+        &self,
+        duration: f64,
+        name: &str,
+        range: &RangeInclusive<f32>,
+    ) -> Result<()> {
+        let check = |v: f32| -> Result<()> {
+            ensure!(range.contains(&v), "invalid {name} value {v}");
+            Ok(())
+        };
+        match self {
+            Self::Constant(value) => check(*value)?,
+            Self::Expression(e) => e.validate().with_context(|| name.to_owned())?,
+            Self::Spring(s) => {
+                s.validate()?;
+                check(s.from)?;
+                check(s.to)?;
+            }
+            Self::Keyframes(keys) => {
+                ensure!(!keys.is_empty(), "{name} needs at least one keyframe");
+                let mut previous = -1.0;
+                for key in keys {
+                    ensure!(
+                        key.time >= 0.0
+                            && key.time <= duration + TIME_EPSILON
+                            && key.time > previous,
+                        "{name} keyframe times must increase strictly from 0 to {duration}"
+                    );
+                    check(key.value)?;
+                    previous = key.time;
+                }
+            }
+        }
+        Ok(())
+    }
+}
