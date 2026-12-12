@@ -344,3 +344,22 @@ fn bad_path_reports_node_and_extreme_geometry_fails_preflight() {
     );
     assert!(Renderer::new(&s, &dir.0).is_err());
 }
+
+#[test]
+fn nested_scaled_groups_measure_in_display_pixels() {
+    let route = "M.032 .032 C0 0 .064 0 .032 .032";
+    let (dir, scene) = fixture(
+        &format!(
+            r#"<g transform="scale(25)"><g transform="scale(40)">
+        <path id="loop" d="{route}" fill="none" stroke="white" stroke-width=".004"/>
+        <circle id="point" r=".003" fill="red"/></g></g>"#
+        ),
+        json!([{"target":"#loop","reveal":0.5},
+               {"target":"#point","motion_path":{"path":route,"progress":0.5}}]),
+    );
+    let mut renderer = Renderer::new(&scene, &dir.0).unwrap();
+    let pixels = renderer.frame(0).unwrap();
+    assert_eq!(pixel(pixels, 32, 8), [255, 0, 0]);
+    assert!(pixel(pixels, 23, 16)[1] > 100);
+    assert_eq!(pixel(pixels, 41, 16), [0, 0, 0]);
+}
