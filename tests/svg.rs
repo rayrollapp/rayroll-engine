@@ -377,3 +377,20 @@ fn close_only_dots_follow_the_reveal_front() {
         assert_eq!([pixel(pixels, 8, 8)[0], pixel(pixels, 48, 8)[0]], [a, b]);
     }
 }
+
+#[test]
+fn declared_encoding_must_match_exactly() {
+    let (dir, scene) = fixture("", json!([{"target":"#x"}]));
+    let file = dir.0.join("world.svg");
+    for (encoding, expected) in [
+        ("ISO-8859-15", false),
+        ("iso-8859-10", false),
+        ("iSo-8859-1", true),
+    ] {
+        let xml = format!(
+            r#"<?xml version="1.0" encoding = '{encoding}'?><svg width="64" height="64"><title>café</title><g id="x"/></svg>"#
+        );
+        std::fs::write(&file, xml.chars().map(|c| c as u8).collect::<Vec<_>>()).unwrap();
+        assert_eq!(Renderer::new(&scene, &dir.0).is_ok(), expected);
+    }
+}
