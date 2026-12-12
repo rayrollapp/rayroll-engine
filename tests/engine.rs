@@ -55,3 +55,17 @@ fn row_places_children_in_order() {
     assert_eq!(&p[60..64], &[0, 0, 0, 255]);
     assert_eq!(&p[72..76], &[0, 255, 0, 255]);
 }
+
+#[test]
+fn reject_invalid_nodes() {
+    for node in [
+        json!({"kind":"ellipse","children":[{"kind":"rectangle"}]}),
+        json!({"kind":"path","path":"bad path"}),
+        json!({"kind":"rectangle","x":[{"time":0,"value":1},{"time":0,"value":2}]}),
+        json!({"kind":"text"}),
+        json!({"kind":"rectangle","fill":"#black"}),
+    ] {
+        let s = tiny_scene(json!([node]));
+        assert!(Renderer::new(&s, Path::new(".")).is_err());
+    }
+}
