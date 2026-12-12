@@ -139,3 +139,154 @@ impl Encoder {
         self.temporary.publish(&self.output)
     }
 }
+
+pub struct Decoder {
+    path: PathBuf,
+    trim: f64,
+    width: u32,
+    height: u32,
+    fps: u32,
+    process: Option<DecoderProcess>,
+    pixels: Vec<u8>,
+    index: Option<u32>,
+    exhausted: bool,
+}
+
+impl Decoder {
+    pub fn new(path: &Path, trim: f64, width: u32, height: u32, fps: u32) -> Result<Self> {
+        nonnegative(trim, "video trim")?;
+        ensure!(fps > 0, "video frame rate must be positive");
+        let size = frame_bytes(width, height)?;
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(size)
+            .context("allocate decoded frame")?;
+        pixels.resize(size, 0);
+
+        Ok(Self {
+            path: local_file(path)?,
+            trim,
+            width,
+            height,
+            fps,
+            process: None,
+            pixels,
+            index: None,
+            exhausted: false,
+        })
+    }
+
+    pub fn frame(&mut self, index: u32) -> Result<&[u8]> {
+        if self.index.is_some_and(|current| index < current) {
+            self.process = None;
+            self.index = None;
+            self.exhausted = false;
+        }
+
+        if self.process.is_none() && !self.exhausted {
+            self.process = Some(self.start()?);
+        }
+        while !self.exhausted && self.index.is_none_or(|current| current < index) {
+            let process = self.process.as_mut().context("FFmpeg decoder is missing")?;
+            match process.read_frame(&mut self.pixels) {
+                Ok(true) => self.index = Some(self.index.map_or(0, |current| current + 1)),
+                Ok(false) => {
+                    self.process = None;
+                    self.exhausted = true;
+                }
+                Err(error) => {
+                    self.process = None;
+                    self.index = None;
+                    return Err(error)
+                        .with_context(|| format!("decode video {}", self.path.display()));
+                }
+            }
+        }
+        ensure!(
+            self.index.is_some(),
+            "no video frames in {} at trim {}",
+            self.path.display(),
+            self.trim
+        );
+        Ok(&self.pixels)
+    }
+
+    fn start(&self) -> Result<DecoderProcess> {
+        let mut command = ffmpeg();
+        // Some inputs round seeks to whole frames. Seek early, keeping the original
+        // timestamps, then shift by the trim in a time base divisible by the scene fps.
+        if self.trim > 1.0 {
+            command.arg("-ss").arg(seconds(self.trim - 1.0)).args([
+                "-noaccurate_seek",
+                "-copyts",
+                "-start_at_zero",
+            ]);
+        }
+        let offset = if self.trim > 0.0 {
+            format!(
+                "settb=1/{},setpts=PTS-round({}/TB),",
+                self.fps * 1_000_000,
+                seconds(self.trim)
+            )
+        } else {
+            String::new()
+        };
+        command
+            .arg("-i")
+            .arg(&self.path)
+            .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-vf"])
+            .arg(format!(
+                "{offset}fps=fps={}:start_time=0:round=up:eof_action=pass,scale={}:{}:flags=lanczos,setsar=1",
+                self.fps, self.width, self.height
+            ))
+            .args([
+                "-c:v",
+                "rawvideo",
+                "-threads:v",
+                "1",
+                "-pix_fmt",
+                "rgba",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+
+        let mut process = MediaProcess::spawn(&mut command, "decode video")?;
+        let stdout = process
+            .child
+            .stdout
+            .take()
+            .context("FFmpeg output pipe is missing")?;
+        Ok(DecoderProcess {
+            stdout: BufReader::new(stdout),
+            process,
+        })
+    }
+}
+
+struct DecoderProcess {
+    stdout: BufReader<ChildStdout>,
+    process: MediaProcess,
+}
+
+impl DecoderProcess {
+    fn read_frame(&mut self, rgba: &mut [u8]) -> Result<bool> {
+        match self.stdout.read_exact(&mut rgba[..1]) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                self.process.check()?;
+                return Ok(false);
+            }
+            Err(error) => return Err(error).context("read RGBA frame from FFmpeg"),
+        }
+        if let Err(error) = self.stdout.read_exact(&mut rgba[1..]) {
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                self.process.check()?;
+            }
+            return Err(error).context("read complete RGBA frame from FFmpeg");
+        }
+        Ok(true)
+    }
+}
