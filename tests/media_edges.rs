@@ -17,3 +17,48 @@ fn invalid_argument_is_a_json_error() {
     let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
     assert_eq!(error["ok"], false);
 }
+
+#[test]
+fn fractional_trims_and_audio_boundaries_in_a_relative_output_directory() {
+    let tmp = common::scratch("edges");
+    fs::create_dir(tmp.0.join("-media")).unwrap();
+    common::tone(&tmp.0.join("tone.wav"));
+
+    let scene = json!({
+        "width":32, "height":32, "fps":4, "duration":0.8, "background":"#0000ff",
+        "nodes":[{"kind":"rectangle","duration":0.25,"fill":"#ff0000"}],
+        "audio":[{"src":"tone.wav","duration":1e-9},{"src":"tone.wav","start":0.4}]
+    });
+    fs::write(tmp.0.join("scene.json"), scene.to_string()).unwrap();
+    let output = "-media/clip.mp4";
+    let render = common::cli()
+        .current_dir(&tmp.0)
+        .args(["render", "scene.json", output])
+        .output()
+        .unwrap();
+    assert!(
+        render.status.success(),
+        "{}",
+        String::from_utf8_lossy(&render.stderr)
+    );
+
+    // At 1 fps both zero and a partial trim still sample the first red frame.
+    // The last blue frame remains visible until the source ends at 1 second.
+    let sample: Scene = serde_json::from_value(json!({
+        "width":96, "height":32, "fps":1, "duration":1,
+        "nodes":[{"kind":"video","src":output,"width":32},
+                 {"kind":"video","src":output,"width":32,"x":32,"trim":0.125},
+                 {"kind":"video","src":output,"width":32,"x":64,"trim":0.875}]
+    }))
+    .unwrap();
+    let mut renderer = Renderer::new(&sample, &tmp.0).unwrap();
+    let pixels = renderer.frame(0).unwrap();
+    assert!(pixels[0] > 200 && pixels[32 * 4] > 200 && pixels[64 * 4 + 2] > 200);
+
+    // At 48 kHz, mono s16le has 96,000 bytes per second. Leave room for AAC ringing.
+    let audio = common::audio_samples(&tmp.0.join(output));
+    assert!(audio.len() >= 96_000);
+    assert!(audio[..24_000].iter().all(|&b| b == 0));
+    assert!(audio[48_000..67_200].iter().any(|&b| b != 0));
+    assert!(audio[86_400..96_000].iter().all(|&b| b == 0));
+}
