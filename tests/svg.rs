@@ -75,3 +75,26 @@ fn reveal_and_morph_work_on_svg_and_native_paths() {
         }
     }
 }
+
+#[test]
+fn pivot_follows_distance_and_tangent_on_both_paths() {
+    let route = json!({"path":"M 10 10 L 20 10 L 20 40","orient":true,"progress":progress()});
+    let (tmp, svg) = fixture(
+        r#"<rect id="pin" x="4" y="8" width="12" height="4" fill="white" transform="translate(6 6)"/>"#,
+        json!([{"target":"#pin","pivot":[10,10],"motion_path":route}]),
+    );
+    let native = common::scene(
+        json!([{"kind":"rectangle","width":12,"height":4,"motion_path":route}]),
+        64,
+        10,
+        1.,
+    );
+    for s in [&svg, &native] {
+        let mut renderer = Renderer::new(s, &tmp.0).unwrap();
+        let mid = renderer.frame(4).unwrap();
+        assert_eq!(pixel(mid, 20, 24), [255; 3]);
+        assert_eq!(pixel(mid, 24, 20), [0; 3]);
+        assert_eq!(pixel(renderer.frame(8).unwrap(), 20, 43), [255; 3]);
+        assert_eq!(pixel(renderer.frame(0).unwrap(), 14, 10), [255; 3]);
+    }
+}
