@@ -40,3 +40,38 @@ fn parent_and_child_keep_authored_transforms_across_seeks() {
     assert_eq!(r.frame(0).unwrap(), start);
     assert_eq!(r.frame(5).unwrap(), mid);
 }
+
+fn progress() -> Value {
+    json!([{"time":0,"value":0},{"time":0.8,"value":1}])
+}
+
+#[test]
+fn reveal_and_morph_work_on_svg_and_native_paths() {
+    let line = "M4 10 H20 M28 10 H60";
+    let shape = "M4 22 L16 22 L16 34 L4 34 Z";
+    let morph = json!({"to":"M36 22 L48 22 L48 34 L36 34 Z","progress":progress()});
+    let (tmp, svg) = fixture(
+        &format!(
+            r#"<path id="line" stroke="white" stroke-width="4" fill="none" d="{line}"/><path id="box" fill="white" d="{shape}"/>"#
+        ),
+        json!([{"target":"#line","reveal":progress()},{"target":"#box","morph":morph}]),
+    );
+    let native = common::scene(
+        json!([
+        {"kind":"path","path":line,"stroke":"#ffffff","stroke_width":4,"fill":"#00000000","reveal":progress()},
+        {"kind":"path","path":shape,"morph":morph}]),
+        64,
+        10,
+        1.,
+    );
+    for s in [&svg, &native] {
+        let mut renderer = Renderer::new(s, &tmp.0).unwrap();
+        for i in [0, 4, 8, 4, 0] {
+            let frame = renderer.frame(i).unwrap();
+            assert_eq!(pixel(frame, 8, 10)[0], if i == 0 { 0 } else { 255 });
+            assert_eq!(pixel(frame, 32, 10)[0], if i == 0 { 0 } else { 255 });
+            assert_eq!(pixel(frame, 44, 10)[0], if i == 8 { 255 } else { 0 });
+            assert_eq!(pixel(frame, 10 + i as usize * 4, 28), [255; 3]);
+        }
+    }
+}
