@@ -1,0 +1,31 @@
+pub mod common;
+use serde_json::json;
+use std::path::Path;
+use velora::{Renderer, Scene};
+
+fn scene(nodes: serde_json::Value) -> Scene {
+    let mut scene = common::scene(nodes, 64, 10, 1.);
+    scene.focal_distance = 40.;
+    scene
+}
+
+fn pixel(frame: &[u8], x: usize, y: usize) -> &[u8] {
+    let offset = 4 * (64 * y + x);
+    &frame[offset..offset + 3]
+}
+
+#[test]
+fn depth_scales_a_group_around_its_anchor_without_reordering() {
+    let s = scene(json!([
+        {"kind":"group","x":24,"y":24,"width":16,"height":16,
+         "z":[{"time":0,"value":0},{"time":0.5,"value":20}],
+         "children":[{"kind":"rectangle","fill":"#ff0000"}]},
+        {"kind":"rectangle","x":28,"y":28,"width":8,"height":8,"fill":"#00ff00"}
+    ]));
+    let mut renderer = Renderer::new(&s, Path::new(".")).unwrap();
+    assert_eq!(pixel(renderer.frame(0).unwrap(), 19, 32), [0, 0, 0]);
+    let frame = renderer.frame(5).unwrap();
+    assert_eq!(pixel(frame, 19, 32), [255, 0, 0]);
+    assert_eq!(pixel(frame, 45, 32), [255, 0, 0]);
+    assert_eq!(pixel(frame, 32, 32), [0, 255, 0]);
+}
