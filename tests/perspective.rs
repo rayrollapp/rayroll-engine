@@ -47,3 +47,20 @@ fn animated_tilt_magnifies_the_near_edge() {
         assert_eq!(pixel(frame, far.0, far.1), [0; 3], "{axis}");
     }
 }
+
+#[test]
+fn invalid_camera_and_near_plane_poses_fail_validation() {
+    let mut s = scene(json!([]));
+    s.focal_distance = 0.;
+    assert!(s.validate(Path::new(".")).is_err());
+    for node in [
+        json!({"kind":"rectangle","z":40}),
+        json!({"kind":"rectangle","tilt_x":30,"anchor_y":0,"z":10}),
+        json!({"kind":"group","width":100,"children":[{"kind":"rectangle",
+            "tilt_y":[{"time":0,"value":0},{"time":0.5,"value":60}]}]}),
+    ] {
+        let s = scene(json!([node]));
+        let error = s.validate(Path::new(".")).unwrap_err();
+        assert!(format!("{error:#}").contains("near plane"));
+    }
+}
