@@ -179,3 +179,103 @@ pub struct Node {
     pub enter: Option<Transition>,
     pub exit: Option<Transition>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Group,
+    Rectangle,
+    Ellipse,
+    Path,
+    Text,
+    Image,
+    Video,
+    Svg,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Blend {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Add,
+    Difference,
+    DestinationIn,
+}
+impl Blend {
+    pub(crate) fn skia(self) -> skia_safe::BlendMode {
+        use skia_safe::BlendMode as B;
+        match self {
+            Self::Normal => B::SrcOver,
+            Self::Multiply => B::Multiply,
+            Self::Screen => B::Screen,
+            Self::Overlay => B::Overlay,
+            Self::Add => B::Plus,
+            Self::Difference => B::Difference,
+            Self::DestinationIn => B::DstIn,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Layout {
+    #[default]
+    Free,
+    Row,
+    Column,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Align {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Gradient {
+    pub from: ColorTrack,
+    pub to: ColorTrack,
+    #[serde(default)]
+    pub angle: Value,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Transition {
+    pub kind: Effect,
+    #[serde(default = "transition_duration")]
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub duration: f64,
+}
+
+impl Transition {
+    pub(crate) fn validate(&self, available: Option<f64>) -> Result<()> {
+        positive(self.duration, "transition duration")?;
+        if let Some(limit) = available {
+            ensure!(
+                self.duration <= limit + TIME_EPSILON,
+                "transition duration exceeds {limit} seconds"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Effect {
+    Fade,
+    SlideLeft,
+    SlideRight,
+    SlideUp,
+    SlideDown,
+    Wipe,
+}
