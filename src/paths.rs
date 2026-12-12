@@ -86,3 +86,112 @@ fn check_bounds(path: &Path) -> Result<()> {
     );
     Ok(())
 }
+
+struct Measured {
+    contours: Vec<ContourMeasure>,
+    dots: Vec<(f32, Point)>,
+    length: f32,
+}
+impl Measured {
+    fn measure(path: &Path, resolution: f32) -> Result<Self> {
+        ensure!(path.is_finite(), "nonfinite path geometry");
+        check_bounds(path)?;
+        // Skia's default flatness is half a user unit, larger than some entire icons.
+        let contours: Vec<_> = ContourMeasureIter::new(path, false, resolution).collect();
+        let length: f32 = contours.iter().map(ContourMeasure::length).sum();
+        ensure!(length.is_finite(), "nonfinite path length");
+        // Skia omits zero-length contours. Retain their position in the drawing
+        // order so round/square stroke caps appear as the reveal passes them.
+        let mut dots = Vec::new();
+        let mut measured = contours.iter();
+        let mut offset = 0.;
+        let mut verbs = path.iter().peekable();
+        while let Some(start) = verbs.next() {
+            if start.verb() != PathVerb::Move {
+                continue;
+            }
+            let point = start.points()[0];
+            let mut drawn = false;
+            let mut dot = true;
+            while let Some(step) = verbs.next_if(|r| r.verb() != PathVerb::Move) {
+                drawn = true;
+                if step.verb() != PathVerb::Close {
+                    dot &= step.points().iter().all(|p| *p == point);
+                }
+            }
+            if drawn && dot {
+                dots.push((offset, point));
+            } else if drawn && let Some(contour) = measured.next() {
+                offset += contour.length();
+            }
+        }
+        Ok(Self {
+            contours,
+            dots,
+            length,
+        })
+    }
+
+    fn prefix(&self, fraction: f32) -> Result<Path> {
+        let mut builder = PathBuilder::new();
+        let mut remaining = self.length * fraction;
+        for &(offset, point) in &self.dots {
+            if offset <= remaining {
+                builder.move_to(point).line_to(point);
+            }
+        }
+        for contour in &self.contours {
+            if remaining <= 0. {
+                break;
+            }
+            let length = contour.length();
+            ensure!(
+                contour.segment(0., remaining.min(length), &mut builder, true),
+                "cannot extract path segment"
+            );
+            if remaining >= length && contour.is_closed() {
+                builder.close();
+            }
+            remaining -= length;
+        }
+        Ok(builder.detach(None))
+    }
+}
+
+pub(crate) struct Route<'a> {
+    track: &'a MotionPath,
+    measured: Measured,
+}
+impl<'a> Route<'a> {
+    pub fn prepare(track: Option<&'a MotionPath>, resolution: f32) -> Result<Option<Self>> {
+        let Some(track) = track else { return Ok(None) };
+        let measured = Measured::measure(&parse(&track.path)?, resolution)?;
+        ensure!(
+            measured.length > 0.,
+            "motion path must have positive length"
+        );
+        Ok(Some(Self { track, measured }))
+    }
+    pub fn sample(&self, t: Sample) -> Result<(Point, f32)> {
+        let mut distance = self.track.progress.unit_sample(t)? * self.measured.length;
+        for (i, contour) in self.measured.contours.iter().enumerate() {
+            if distance <= contour.length() || i + 1 == self.measured.contours.len() {
+                let (point, tangent) = contour
+                    .pos_tan(distance.min(contour.length()))
+                    .context("cannot sample motion path")?;
+                let angle = if self.track.orient {
+                    tangent.y.atan2(tangent.x).to_degrees()
+                } else {
+                    0.
+                };
+                ensure!(
+                    point.is_finite() && angle.is_finite(),
+                    "invalid path position"
+                );
+                return Ok((point, angle));
+            }
+            distance -= contour.length();
+        }
+        anyhow::bail!("empty motion path")
+    }
+}
