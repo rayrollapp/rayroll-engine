@@ -69,3 +69,23 @@ fn reject_invalid_nodes() {
         assert!(Renderer::new(&s, Path::new(".")).is_err());
     }
 }
+
+#[test]
+fn text_and_vector_shapes_render() {
+    for node in [
+        json!({"kind":"text","font_size":16,"text":"Hi"}),
+        json!({"kind":"path","path":"M0 0 L16 0 L16 16 Z"}),
+        json!({"kind":"ellipse","gradient":{"from":"#ff0000","to":"#0000ff"},"enter":{"kind":"fade"}}),
+    ] {
+        let s = tiny_scene(json!([node]));
+        let mut r = Renderer::new(&s, Path::new(".")).unwrap();
+        assert!(
+            r.frame(40)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[0] > 0)
+        );
+    }
+}
