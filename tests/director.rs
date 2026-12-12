@@ -73,3 +73,24 @@ fn invalid_references_and_timing_fail_at_compile_time() {
         assert!(compile(doc.clone(), base).is_err(), "{doc}");
     }
 }
+
+#[test]
+fn cli_compile_and_inspect_share_the_render_timeline() {
+    let doc = json!({"width":32,"height":32,"fps":10,
+        "library":{"motions":{"show":{"duration":0.2,"properties":{"opacity":[0,1]}}}},
+        "sequence":[{"duration":1,"background":"#ff0000"},{"duration":1,
+        "transition":{"kind":"fade","duration":0.4},"background":"#0000ff"}]});
+    for cmd in ["compile", "inspect", "check"] {
+        let r = common::stdin(cmd, doc.to_string().as_bytes());
+        assert!(r.status.success());
+        let value: Value = serde_json::from_slice(&r.stdout).unwrap();
+        if cmd == "compile" {
+            let s: Scene = serde_json::from_value(value).unwrap();
+            let mut renderer = Renderer::new(&s, Path::new(".")).unwrap();
+            let pixels = renderer.frame(8).unwrap();
+            assert!((126..=129).contains(&pixels[0]) && (126..=129).contains(&pixels[2]));
+        } else {
+            assert_eq!(value["frames"], 16);
+        }
+    }
+}
