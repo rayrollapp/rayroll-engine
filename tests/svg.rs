@@ -394,3 +394,17 @@ fn declared_encoding_must_match_exactly() {
         assert_eq!(Renderer::new(&scene, &dir.0).is_ok(), expected);
     }
 }
+
+#[test]
+fn static_editor_prefix_does_not_hide_plain_href() {
+    let (dir, scene) = fixture(
+        r##"<sodipodi:tag/><defs><rect id="tile" width="12" height="12" fill="lime"/></defs>
+       <use href="#tile"/><use x="20" xlink:href="#tile"/>"##,
+        json!([]),
+    );
+    let mut renderer = Renderer::new(&scene, &dir.0).unwrap();
+    let pixels = renderer.frame(0).unwrap();
+    for x in [4, 24] {
+        assert_eq!(pixel(pixels, x, 4), [0, 255, 0]);
+    }
+}
