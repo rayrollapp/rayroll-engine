@@ -602,3 +602,49 @@ fn needs_expansion(v: &Value) -> bool {
         _ => false,
     }
 }
+
+/// Extend the Core schema with the inputs Director expands before deserialization.
+pub fn scene_schema() -> Result<Value> {
+    let mut schema = serde_json::to_value(schemars::schema_for!(Scene))?;
+    let mut project = serde_json::to_value(schemars::schema_for!(Project))?;
+    for field in ["params", "library"] {
+        schema["properties"][field] = project["properties"][field].take();
+    }
+    let defs = schema["$defs"]
+        .as_object_mut()
+        .context("scene definitions")?;
+    for (name, def) in project["$defs"]
+        .as_object_mut()
+        .context("project definitions")?
+    {
+        if name != "Entry" {
+            defs.entry(name.clone()).or_insert_with(|| def.take());
+        }
+    }
+    let node = defs.get_mut("Node").context("node schema")?;
+    node.as_object_mut().unwrap().remove("required");
+    node["oneOf"] =
+        json!([{"required":["kind"]},{"required":["use"],"not":{"required":["children"]}}]);
+    for rule in node["allOf"].as_array_mut().context("node rules")? {
+        rule["if"]["required"] = json!(["kind"]);
+        if rule["then"]["required"] == json!(["src"]) {
+            rule["then"] = json!({"oneOf":[{"required":["src"],"properties":{"src":{"type":"string","minLength":1}}},{"required":["asset"]}]});
+        }
+    }
+    let fields = &mut node["properties"];
+    fields["repeat"] = json!({"type":"integer","minimum":1,"maximum":20000,"description":"Create siblings with zero-based index and total count."});
+    fields["stagger"] = json!({"type":"number","minimum":0,"description":"Seconds between repeats or group children."});
+    fields["props"] = json!({"type":"object"});
+    for key in ["use", "asset", "motion"] {
+        fields[key] = json!({"type":"string","minLength":1});
+    }
+    for key in ["enter", "exit"] {
+        let old = fields[key].take();
+        fields[key] = json!({"anyOf":[old,{"type":"string"}]});
+    }
+    let audio = defs.get_mut("Audio").context("audio schema")?;
+    audio.as_object_mut().unwrap().remove("required");
+    audio["oneOf"] = json!([{"required":["src"]},{"required":["asset"]}]);
+    audio["properties"]["asset"] = json!({"type":"string","minLength":1});
+    Ok(schema)
+}
