@@ -191,3 +191,34 @@ fn svg2_references_render_and_override_legacy_attributes() {
         assert_eq!(pixel(frame, 29, 47), [0, 255, 0]);
     }
 }
+
+#[test]
+fn svg_doctype_is_ignored_but_entity_declarations_are_rejected() {
+    let (dir, s) = fixture("", json!([{"target":"#dot","x":10}]));
+    let file = dir.0.join("world.svg");
+    let doc = |decl: &str| {
+        format!(
+            r#"<?xml version="1.0"?>
+        <!-- exported artwork -->{decl}
+        <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <circle id="dot" cx="6" cy="6" r="4" fill="red"/></svg>"#
+        )
+    };
+    for declaration in [
+        "<!DOCTYPE svg>",
+        r#"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+        "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">"#,
+        r#"<!DOCTYPE svg SYSTEM "missing.dtd">"#,
+    ] {
+        std::fs::write(&file, doc(declaration)).unwrap();
+        let mut r = Renderer::new(&s, &dir.0).unwrap();
+        assert_eq!(pixel(r.frame(0).unwrap(), 16, 6), [255, 0, 0]);
+    }
+    for decl in [
+        r#"<!DOCTYPE svg [<!ENTITY name "value">]>"#,
+        r#"<!DOCTYPE svg [<!ENTITY name SYSTEM "missing.txt">]>"#,
+    ] {
+        std::fs::write(&file, doc(decl)).unwrap();
+        assert!(Renderer::new(&s, &dir.0).is_err());
+    }
+}
