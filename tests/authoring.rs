@@ -1,0 +1,48 @@
+pub mod common;
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+use velora::{Renderer, Scene, director::compile};
+
+fn scene(nodes: Value) -> Scene {
+    compile(
+        json!({"width":64,"height":64,"duration":1,"fps":10,"nodes":nodes}),
+        Path::new("."),
+    )
+    .unwrap()
+    .scene
+}
+fn pixel(f: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let i = (64 * y + x) * 4;
+    f[i..i + 3].try_into().unwrap()
+}
+
+#[test]
+fn repeated_components_have_independent_ids_clocks_and_colors() {
+    let dir = common::scratch("components");
+    fs::write(
+        dir.0.join("tile.json"),
+        json!({
+            "props":{"size":3},
+            "nodes":[{"id":"face","kind":"rectangle","width":"${size}","height":"${size}",
+                "fill":"=hsl(index * 360 / count,100,50)","y":"=20 * progress"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let project = json!({"width":64,"height":64,"fps":10,
+        "library":{"components":{"nested":{"props":{"side":8},"nodes":[
+          {"use":"tile","props":{"size":"${side}"}}]}}},
+        "sequence":[{"duration":1,"nodes":[{"use":"nested","repeat":3,"stagger":0.2,
+          "props":{"side":10},"x":"=floor(width / count) * index"}]}]});
+    let out = compile(project, &dir.0).unwrap();
+    let core: Scene = serde_json::from_value(out.json).unwrap();
+    let mut r = Renderer::new(&core, &dir.0).unwrap();
+    let first = r.frame(0).unwrap().to_vec();
+    assert_eq!(pixel(&first, 9, 2), [255, 0, 0]);
+    assert_eq!(pixel(&first, 22, 2), [0; 3]);
+    let f = r.frame(4).unwrap();
+    assert_eq!(pixel(f, 1, 9), [255, 0, 0]);
+    assert_eq!(pixel(f, 22, 6), [0, 255, 0]);
+    assert_eq!(pixel(f, 43, 1), [0, 0, 255]);
+    assert_eq!(r.frame(0).unwrap(), first);
+}
