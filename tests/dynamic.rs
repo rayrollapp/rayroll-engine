@@ -191,3 +191,21 @@ fn parser_messages_reach_the_author() {
         assert!(message.contains(expected), "{message}");
     }
 }
+
+#[test]
+fn numbers_accept_scientific_notation() {
+    for (source, expected) in [
+        ("=1e3", 1000.),
+        ("=1.5E+2 + 2e-1", 150.2),
+        ("=.5e1*time", 10.),
+        ("=2e0", 2.),
+    ] {
+        let track: velora::scene::Value = serde_json::from_value(json!(source)).unwrap();
+        assert_eq!(track.at(2.), expected, "{source}");
+    }
+    checked(
+        document(json!([{"kind":"rectangle","x":"=1e1"}])),
+        Path::new("."),
+    )
+    .unwrap();
+}
