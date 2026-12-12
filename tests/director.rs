@@ -55,3 +55,21 @@ fn catalog_paths_and_audio_are_local_to_their_declarations() {
     assert!(Path::new(&track.src).is_absolute());
     result.scene.validate(Path::new(".")).unwrap();
 }
+
+#[test]
+fn invalid_references_and_timing_fail_at_compile_time() {
+    let base = Path::new(".");
+    for doc in [
+        json!({"sequence":[]}),
+        json!({"sequence":[{"template":"missing"}]}),
+        json!({"sequence":[{"duration":1,"nodes":[{"kind":"image","asset":"absent"}]}]}),
+        json!({"sequence":[{"duration":1,"nodes":[{"kind":"text","text":"${missing}"}]}]}),
+        json!({"sequence":[{"duration":1,"nodes":[{"kind":"group","motion":"unknown"}]}]}),
+        json!({"sequence":[{"duration":1,"stagger":1,"nodes":[{"kind":"group"},{"kind":"group"}]}]}),
+        json!({"sequence":[{"duration":1,"transition":{"kind":"fade"}}]}),
+        json!({"sequence":[{"duration":1},{"duration":1,"transition":{"kind":"fade","duration":0.7}},{"duration":1,"transition":{"kind":"wipe","duration":0.5}}]}),
+        json!({"library":"library/default.json","sequence":[{"duration":1,"nodes":[{"kind":"ellipse","motion":"rise","opacity":1}]}]}),
+    ] {
+        assert!(compile(doc.clone(), base).is_err(), "{doc}");
+    }
+}
