@@ -150,3 +150,44 @@ fn checked_scenes_render_every_frame() {
         renderer.frame(frame).unwrap();
     }
 }
+
+#[test]
+fn parser_messages_reach_the_author() {
+    for (node, expected) in [
+        (
+            json!({"kind":"rectangle","x":"=sin(time"}),
+            r#"nodes[0]: x: invalid expression "=sin(time": missing )"#,
+        ),
+        (
+            json!({"kind":"rectangle","y":"=2 +* 3"}),
+            r#"nodes[0]: y: invalid expression "=2 +* 3": unknown variable """#,
+        ),
+        (
+            json!({"kind":"rectangle","gradient":{"from":"#000000","to":"#ffffff","angle":"=speed"}}),
+            r#"nodes[0]: gradient angle: invalid expression "=speed": unknown variable "speed""#,
+        ),
+        (
+            json!({"kind":"path","path":"M0 0H9","reveal":"=1e999"}),
+            "nodes[0]: reveal: invalid expression \"=1e999\": nonfinite number",
+        ),
+        (
+            json!({"kind":"rectangle","x":"=2e"}),
+            "unexpected input \"e\"",
+        ),
+        (
+            json!({"kind":"rectangle","fill":"=hsl(0,50)"}),
+            r#"nodes[0]: fill: invalid color "=hsl(0,50)": expected hsl(h,s,l)"#,
+        ),
+        (
+            json!({"kind":"rectangle","stroke":[{"time":0,"value":"=hsl(0,50,hue)"}]}),
+            r#"nodes[0]: stroke: invalid color "=hsl(0,50,hue)": unknown variable "hue""#,
+        ),
+        (
+            json!({"kind":"rectangle","fill":"#GG0000"}),
+            r##"nodes[0]: fill: invalid color "#GG0000", expected #RRGGBB"##,
+        ),
+    ] {
+        let message = rejection(document(json!([node])), Path::new("."));
+        assert!(message.contains(expected), "{message}");
+    }
+}
