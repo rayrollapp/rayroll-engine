@@ -32,3 +32,12 @@ fn boundaries_and_random_access() {
     assert_eq!(r.frame(20).unwrap(), frame);
     assert!(r.frame(110).is_err());
 }
+
+#[test]
+fn overlapping_children_share_group_opacity() {
+    let s = tiny_scene(
+        json!([{"kind":"group","opacity":0.5,"children":[{"kind":"rectangle"},{"kind":"rectangle"}]}]),
+    );
+    let mut r = Renderer::new(&s, Path::new(".")).unwrap();
+    assert!((127..=128).contains(&r.frame(0).unwrap()[0]));
+}
