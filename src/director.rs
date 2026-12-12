@@ -148,3 +148,186 @@ fn transition(spec: Value, library: &Library) -> Result<Transition> {
     }
     Ok(serde_json::from_value(spec)?)
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Component {
+    /// Defaults overridden by the caller's props.
+    #[serde(default)]
+    pub props: Params,
+    pub nodes: Vec<Value>,
+}
+
+struct Expansion<'a> {
+    base: &'a Path,
+    lib: &'a Library,
+    globals: &'a Params,
+    remaining: usize,
+    serial: usize,
+    stack: Vec<String>,
+    /// Authored location of the node being expanded, for error messages.
+    path: Vec<String>,
+    files: BTreeMap<String, Component>,
+}
+
+impl<'a> Expansion<'a> {
+    fn new(base: &'a Path, lib: &'a Library, globals: &'a Params) -> Self {
+        Self {
+            base,
+            lib,
+            globals,
+            remaining: 20_000,
+            serial: 0,
+            stack: vec![],
+            path: vec![],
+            files: BTreeMap::new(),
+        }
+    }
+
+    fn component(&mut self, name: &str, object: &mut Object) -> Result<()> {
+        ensure!(
+            !self.stack.iter().any(|item| item == name),
+            "recursive component {name:?}"
+        );
+        ensure!(
+            !object.contains_key("kind") && !object.contains_key("children"),
+            "use supplies a group's kind and children"
+        );
+        let component = if let Some(component) = self.lib.components.get(name) {
+            component
+        } else {
+            // External components are local JSON files relative to the project.
+            if !self.files.contains_key(name) {
+                let mut file = self.base.join(name);
+                if file.extension().is_none() {
+                    file.set_extension("json");
+                }
+                ensure!(
+                    file.extension().is_some_and(|e| e == "json"),
+                    "expected a JSON component"
+                );
+                let path = file
+                    .canonicalize()
+                    .with_context(|| format!("unknown component {name:?}"))?;
+                ensure!(
+                    path.starts_with(self.base.join(".").canonicalize()?) && path.is_file(),
+                    "component must be a local project file"
+                );
+                self.files
+                    .insert(name.into(), serde_json::from_slice(&fs::read(path)?)?);
+            }
+            &self.files[name]
+        };
+        let mut params = self.globals.clone();
+        params.extend(component.props.clone());
+        if let Some(props) = object.remove("props") {
+            params.extend(serde_json::from_value::<Params>(props).context("invalid props")?);
+        }
+        let mut children = Value::Array(component.nodes.clone());
+        substitute(&mut children, &params)?;
+        object.insert("kind".into(), json!("group"));
+        object.insert("children".into(), children);
+        Ok(())
+    }
+
+    // On failure, path keeps the location for the caller to report.
+    fn expand(
+        &mut self,
+        nodes: &mut Vec<Value>,
+        list: &str,
+        scope: &str,
+        depth: usize,
+    ) -> Result<()> {
+        ensure!(depth <= 32, "composition nesting exceeds 32 levels");
+        let mut expanded = Vec::new();
+        for (i, mut item) in std::mem::take(nodes).into_iter().enumerate() {
+            self.path.push(if list == "mask" {
+                list.into()
+            } else {
+                format!("{list}[{i}]")
+            });
+            let object = item.as_object_mut().context("expected a node object")?;
+            let repeat = object
+                .remove("repeat")
+                .map(serde_json::from_value::<u32>)
+                .transpose()
+                .context("repeat must be a positive integer")?;
+            let count = repeat.unwrap_or(1);
+            ensure!(count > 0, "repeat must be at least 1");
+            ensure!(
+                count as usize <= self.remaining,
+                "expanded node limit of 20000 exceeded"
+            );
+            self.remaining -= count as usize;
+            let component = object
+                .remove("use")
+                .map(serde_json::from_value::<String>)
+                .transpose()?;
+            let interval = if repeat.is_some() {
+                object
+                    .remove("stagger")
+                    .map(serde_json::from_value::<f64>)
+                    .transpose()?
+                    .unwrap_or(0.)
+            } else {
+                0.
+            };
+            if let Some(name) = &component {
+                self.component(name, object)
+                    .with_context(|| format!("component {name}"))?;
+                self.stack.push(name.clone());
+            }
+            let first = expanded.len();
+            let serial = self.serial;
+            self.serial += 1;
+            for j in 0..count {
+                let mut copy = if j + 1 == count {
+                    item.take()
+                } else {
+                    item.clone()
+                };
+                let node = copy.as_object_mut().unwrap();
+                let local = if repeat.is_some() || component.is_some() {
+                    format!("{scope}{serial}:{j}.")
+                } else {
+                    scope.to_owned()
+                };
+                if repeat.is_some() {
+                    ensure!(
+                        !node.contains_key("instance"),
+                        "repeat already assigns instance"
+                    );
+                    node.insert("instance".into(), json!([j, count]));
+                }
+                if let Some(Value::String(id)) = node.get_mut("id") {
+                    not_blank(id, "id")?;
+                    id.insert_str(0, &local);
+                }
+                if let Some(children) = node.get_mut("children") {
+                    self.expand(
+                        children.as_array_mut().context("expected children array")?,
+                        "children",
+                        &local,
+                        depth + 1,
+                    )?;
+                }
+                if let Some(mask) = node.get_mut("mask").filter(|v| !v.is_null()) {
+                    let mut masks = vec![mask.take()];
+                    self.expand(&mut masks, "mask", &local, depth + 1)?;
+                    ensure!(masks.len() == 1, "mask: wrap repeated masks in a group");
+                    *mask = masks.pop().unwrap();
+                }
+                expanded.push(copy);
+            }
+            if component.is_some() {
+                self.stack.pop();
+            }
+            if interval != 0. {
+                motion::stagger(&mut expanded[first..], interval)?;
+            }
+            self.path.pop();
+        }
+        *nodes = expanded;
+        Ok(())
+    }
+}
