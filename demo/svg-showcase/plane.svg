@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80" width="120" height="80">
+  <path id="wing_top" d="M 6 10 L 116 40 L 40 44 Z" fill="#F6F1E7"/>
+  <path id="wing_low" d="M 40 44 L 116 40 L 26 72 Z" fill="#C3BBF2"/>
+  <path id="fold" d="M 40 44 L 116 40 L 52 52 Z" fill="#8C7CF0"/>
+</svg>

@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240">
+  <circle id="disc" cx="120" cy="120" r="104" fill="#FFFFFF" fill-opacity="0.05" stroke="#2EC4B6" stroke-width="7"/>
+  <path id="glyph" d="M 92 66 L 136 91.3 L 136 148.7 L 92 174 Z M 136 91.3 L 186 120 L 186 120 L 136 148.7 Z" fill="#FF7A59" stroke="#FF7A59" stroke-width="12" stroke-linejoin="round"/>
+</svg>
