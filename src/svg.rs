@@ -336,3 +336,181 @@ fn prepare_svg<'a>(text: &'a str, elements: &[Element]) -> Result<Cow<'a, [u8]>>
     output.extend_from_slice(&bytes[cursor..range.end]);
     Ok(Cow::Owned(output))
 }
+
+// Index the actual Skia tree, including anonymous groups. The matrix field
+// lives on the native node, so cloned handles identify the same matrix.
+fn parent_transforms(root: &svg::Svg) -> HashMap<*const Matrix, Matrix> {
+    let mut parents = HashMap::new();
+    let mut stack = vec![(root.as_base().clone(), Matrix::default())];
+    while let Some((container, outer)) = stack.pop() {
+        let matrix = outer * *container.transform();
+        for child in container.children_typed() {
+            if let Ok(node) = transformable(&child) {
+                parents.insert(ptr::from_ref(node.transform()), matrix);
+            }
+            let group: &svg::Container = match &child {
+                T::G(n) => n,
+                T::Svg(n) => n,
+                T::Defs(n) => n,
+                T::ClipPath(n) => n,
+                T::Pattern(n) => n,
+                T::Mask(n) => n,
+                _ => continue,
+            };
+            stack.push((group.clone(), matrix));
+        }
+    }
+    parents
+}
+
+impl<'a> Document<'a> {
+    pub fn new(
+        bytes: &[u8],
+        fonts: &sk::FontMgr,
+        elements: &'a [Element],
+        canvas_size: (u32, u32),
+    ) -> Result<Self> {
+        let decoded;
+        let source = if elements.is_empty() {
+            match std::str::from_utf8(bytes) {
+                Ok(text) => prepare_svg(text, elements)?,
+                Err(_) => Cow::Borrowed(bytes),
+            }
+        } else {
+            decoded = animated_xml(bytes)?;
+            prepare_svg(&decoded, elements)?
+        };
+        let mut dom = svg::Dom::from_bytes(&source, fonts.clone())
+            .map_err(|_| anyhow::anyhow!("invalid SVG"))?;
+        // Skia flattens curves with a tolerance in user units. Measure in
+        // output-pixel precision even for normalized (0..1) icon coordinates.
+        let root = dom.root();
+        let intrinsic = root.intrinsic_size();
+        let (w, h) = root
+            .view_box()
+            .map_or((intrinsic.width, intrinsic.height), |v| {
+                (v.width(), v.height())
+            });
+        let resolution = if w > 0. && h > 0. {
+            (canvas_size.0 as f32 / w)
+                .max(canvas_size.1 as f32 / h)
+                .max(1.)
+        } else {
+            1.
+        };
+        ensure!(resolution.is_finite(), "invalid SVG measurement scale");
+        let parents = if elements
+            .iter()
+            .any(|e| e.motion_path.is_some() || e.reveal.is_some())
+        {
+            parent_transforms(&root)
+        } else {
+            HashMap::new()
+        };
+        let mut bindings = Vec::with_capacity(elements.len());
+        for e in elements {
+            let typed = lookup(&mut dom, &e.target[1..])?;
+            let node = transformable(&typed)
+                .with_context(|| e.target.clone())?
+                .clone();
+            let original = *node.transform();
+            ensure!(
+                original.is_finite() && (0..6).all(|i| original[i].abs() <= MAX_COORDINATE),
+                "{}: SVG transform exceeds the coordinate limit",
+                e.target
+            );
+            // Motion follows a parent-space path. Reveals use the element's own space.
+            let parent = parents
+                .get(&ptr::from_ref(node.transform()))
+                .copied()
+                .unwrap_or_default();
+            let precision = |matrix: Matrix| -> Result<f32> {
+                let scale = resolution * matrix.max_scale().max(1.);
+                ensure!(
+                    matrix.is_finite() && scale.is_finite(),
+                    "invalid SVG ancestor scale"
+                );
+                Ok(scale)
+            };
+            let route = Route::prepare(e.motion_path.as_ref(), precision(parent)?)
+                .with_context(|| e.target.clone())?;
+            let geometry = if e.morph.is_some() || e.reveal.is_some() {
+                let T::Path(path) = typed else {
+                    bail!("{}: morph and reveal require a path", e.target)
+                };
+                let prepared = Geometry::new(
+                    path.path().clone(),
+                    e.morph.as_ref(),
+                    e.reveal.as_ref(),
+                    precision(parent * original)?,
+                )
+                .with_context(|| e.target.clone())?;
+                Some((path, prepared))
+            } else {
+                None
+            };
+            bindings.push(Binding {
+                element: e,
+                route,
+                geometry,
+                original,
+                opacity: node.opacity().unwrap_or(1.),
+                node,
+            });
+        }
+        Ok(Self { dom, bindings })
+    }
+
+    pub fn draw(&mut self, c: &sk::Canvas, size: (f32, f32), t: Sample) -> Result<()> {
+        for binding in &mut self.bindings {
+            let e = binding.element;
+            // Computed values keep the limits that validation applies to constants.
+            let sample = |v: &Option<Value>, name, default| -> Result<f32> {
+                let Some(v) = v else { return Ok(default) };
+                v.checked(
+                    t,
+                    format_args!("{} {name}", e.target),
+                    property_range(name)?,
+                )
+            };
+            let [px, py] = e.pivot;
+            let scale = sample(&e.scale, "scale", 1.)?.max(0.);
+            if let Some((path, geometry)) = &mut binding.geometry {
+                replace_path(path, geometry.sample(t)?);
+            }
+            let follow = if let Some(route) = &binding.route {
+                let (point, angle) = route.sample(t)?;
+                let anchor = binding.original.map_point((px, py));
+                Matrix::translate(point)
+                    * Matrix::rotate_deg(angle)
+                    * Matrix::translate((-anchor.x, -anchor.y))
+            } else {
+                Matrix::default()
+            };
+            let transform = Matrix::translate((sample(&e.x, "x", 0.)?, sample(&e.y, "y", 0.)?))
+                * follow
+                * binding.original
+                * Matrix::translate((px, py))
+                * Matrix::rotate_deg(sample(&e.rotation, "rotation", 0.)?)
+                * Matrix::scale((scale, scale))
+                * Matrix::translate((-px, -py));
+            ensure!(
+                transform.is_finite(),
+                "invalid SVG transform for {}",
+                e.target
+            );
+            binding.node.set_transform(&transform);
+            if e.opacity.is_some() {
+                let opacity = sample(&e.opacity, "opacity", 1.)?.clamp(0., 1.);
+                binding.node.set_opacity(binding.opacity * opacity);
+            }
+        }
+        self.dom.set_container_size(size);
+        let intrinsic = self.dom.root().intrinsic_size();
+        if intrinsic.width > 0. && intrinsic.height > 0. {
+            c.scale((size.0 / intrinsic.width, size.1 / intrinsic.height));
+        }
+        self.dom.render(c);
+        Ok(())
+    }
+}
