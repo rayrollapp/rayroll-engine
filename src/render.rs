@@ -439,3 +439,91 @@ impl Layer<'_> {
         }
     }
 }
+
+fn draw_image(c: &Canvas, image: &sk::Image, bounds: Rect) {
+    c.draw_image_rect_with_sampling_options(
+        image,
+        None,
+        bounds,
+        sk::FilterMode::Linear,
+        &Paint::default(),
+    );
+}
+
+fn paragraph<'a>(
+    cache: &'a mut Option<TextCache>,
+    n: &Node,
+    fonts: &FontCollection,
+    width: f32,
+    size: f32,
+    color: Color,
+) -> &'a Paragraph {
+    if cache
+        .as_ref()
+        .is_none_or(|entry| entry.width != width || entry.size != size || entry.color != color)
+    {
+        let mut style = TextStyle::new();
+        style
+            .set_font_families(&[n.font.as_str()])
+            .set_font_size(size)
+            .set_color(color);
+        if n.bold {
+            style.set_font_style(sk::FontStyle::bold());
+        }
+        let mut builder = ParagraphBuilder::new(&ParagraphStyle::new(), fonts.clone());
+        builder
+            .push_style(&style)
+            .add_text(n.text.as_deref().unwrap_or_default());
+        let mut paragraph = builder.build();
+        paragraph.layout(width);
+        *cache = Some(TextCache {
+            width,
+            size,
+            paragraph,
+            color,
+        });
+    }
+    &cache.as_ref().unwrap().paragraph
+}
+
+fn shape(c: &Canvas, n: &Node, path: Option<&sk::Path>, bounds: Rect, t: Sample) -> Result<()> {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true).set_color(n.fill.sample(t)?);
+    if let Some(g) = &n.gradient {
+        let (sin, cos) = g.angle.sample(t).to_radians().sin_cos();
+        let (x, y) = (bounds.width() / 2., bounds.height() / 2.);
+        let len = x * cos.abs() + y * sin.abs();
+        let (dx, dy) = (len * cos, len * sin);
+        let colors = [g.from.sample(t)?, g.to.sample(t)?];
+        paint
+            .set_color(Color::WHITE)
+            .set_shader(sk::gradient_shader::linear(
+                ((x - dx, y - dy), (x + dx, y + dy)),
+                colors.as_slice(),
+                None,
+                sk::TileMode::Clamp,
+                None,
+                None,
+            ));
+    }
+    let draw = |p: &Paint| {
+        if let Some(path) = path {
+            c.draw_path(path, p);
+        } else if n.kind == Kind::Ellipse {
+            c.draw_oval(bounds, p);
+        } else {
+            let r = n.radius.sample(t).max(0.);
+            c.draw_round_rect(bounds, r, r, p);
+        }
+    };
+    draw(&paint);
+    if let Some(stroke) = &n.stroke {
+        paint
+            .set_shader(None)
+            .set_color(stroke.sample(t)?)
+            .set_style(sk::PaintStyle::Stroke)
+            .set_stroke_width(n.stroke_width);
+        draw(&paint);
+    }
+    Ok(())
+}
