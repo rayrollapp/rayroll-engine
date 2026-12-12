@@ -450,3 +450,98 @@ fn load_library(source: Option<Source>, base: &Path) -> Result<Library> {
     };
     Ok(lib)
 }
+
+impl Project {
+    pub fn compile(self, base: &Path) -> Result<Compiled> {
+        ensure!(!self.sequence.is_empty(), "empty sequence");
+        let mut lib = load_library(self.library, base)?;
+        let mut catalog = self.assets;
+        assets::prepare(&mut catalog, base)?;
+        lib.assets.extend(catalog);
+        for (name, preset) in &lib.motions {
+            preset
+                .validate()
+                .with_context(|| format!("motion {name}"))?;
+        }
+        let mut globals = std::mem::take(&mut lib.tokens);
+        globals.extend(self.params);
+        let mut out = Map::new();
+        for (key, val) in [
+            ("width", json!(self.width)),
+            ("height", json!(self.height)),
+            ("fps", json!(self.fps)),
+            ("focal_distance", json!(self.focal_distance)),
+            ("background", json!(self.background)),
+        ] {
+            if !val.is_null() {
+                out.insert(key.into(), val);
+            }
+        }
+        let mut root = Value::Object(out);
+        substitute(&mut root, &globals)?;
+        let mut expansion = Expansion::new(base, &lib, &globals);
+        let mut groups = Vec::new();
+        let mut timeline = Vec::new();
+        let mut tracks = self.audio;
+        let global_tracks = tracks.len();
+        let mut end = 0.;
+        let mut previous = 0.;
+        for (i, entry) in self.sequence.into_iter().enumerate() {
+            let name = entry.template.clone();
+            let mut shot = entry
+                .expand(&lib, &globals)
+                .with_context(|| format!("sequence[{i}]"))?;
+            let mut group = json!({"kind":"group","duration":shot.duration});
+            let mut overlap = 0.;
+            if let Some(spec) = shot.transition {
+                let tr = transition(spec, &lib)?;
+                ensure!(i > 0, "first shot cannot overlap a previous shot");
+                tr.validate(Some(f64::min(previous, shot.duration)))
+                    .with_context(|| {
+                        format!("sequence[{i}] transition exceeds available overlap")
+                    })?;
+                overlap = tr.duration;
+                group["enter"] = serde_json::to_value(tr)?;
+            }
+            let start = (end - overlap).max(0.);
+            previous = shot.duration - overlap;
+            end = start + shot.duration;
+            expansion
+                .expand(&mut shot.nodes, "nodes", &format!("{i}."), 0)
+                .with_context(|| format!("sequence[{i}].{}", expansion.path.join(".")))?;
+            expand_nodes(&mut shot.nodes, &lib, base, shot.stagger)
+                .with_context(|| format!("sequence[{i}]"))?;
+            if let Some(color) = shot.background {
+                shot.nodes
+                    .insert(0, json!({"kind":"rectangle","fill":color}));
+            }
+            audio(&mut shot.audio, &lib, base, start, shot.duration)
+                .with_context(|| format!("sequence[{i}].audio"))?;
+            tracks.extend(shot.audio);
+            group["start"] = json!(start);
+            group["children"] = Value::Array(shot.nodes);
+            groups.push(group);
+            timeline
+                .push(json!({"index":i,"template":name,"start":start,"end":end,"overlap":overlap}));
+        }
+        for track in &mut tracks[..global_tracks] {
+            substitute(track, &globals)?;
+        }
+        audio(&mut tracks[..global_tracks], &lib, base, 0., end)?;
+        root["duration"] = json!(end);
+        root["nodes"] = Value::Array(groups);
+        root["audio"] = Value::Array(tracks);
+        finish(root, timeline, lib.assets, base)
+    }
+}
+
+fn finish(json: Value, timeline: Vec<Value>, assets: Catalog, base: &Path) -> Result<Compiled> {
+    let scene: Scene = serde_json::from_value(json.clone()).context("parse compiled scene")?;
+    scene.validate(base)?;
+    Ok(Compiled {
+        scene,
+        json,
+        timeline,
+        assets,
+    })
+}
