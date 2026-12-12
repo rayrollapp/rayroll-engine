@@ -100,3 +100,23 @@ fn spring_regimes_and_arithmetic_are_seekable() {
         serde_json::from_value(json!("=2+3*4%7-sin(TAU*time)+abs(-2)")).unwrap();
     assert_eq!(track.at(0.25), 8.);
 }
+
+#[test]
+fn malformed_or_unbounded_inputs_fail() {
+    for item in [
+        json!({"kind":"rectangle","repeat":0}),
+        json!({"kind":"rectangle","repeat":9999999}),
+        json!({"kind":"rectangle","x":"=unknown(2)"}),
+        json!({"kind":"rectangle","x":"=1/0"}),
+        json!({"kind":"rectangle","fill":"=hsl(0,300,10)"}),
+        json!({"kind":"rectangle","x":{"from":0,"to":1,"spring":{"mass":0,"stiffness":1,"damping":1}}}),
+    ] {
+        assert!(compile(json!({"duration":1,"nodes":[item]}), Path::new(".")).is_err());
+    }
+    let cycle = json!({"duration":1,"library":{"components":{"a":{"nodes":[{"use":"a"}]}}},"nodes":[{"use":"a"}]});
+    assert!(compile(cycle, Path::new(".")).is_err());
+    let s = scene(json!([{"kind":"ellipse","x":"=1/(time-0.5)"}]));
+    let mut r = Renderer::new(&s, Path::new(".")).unwrap();
+    assert!(r.frame(5).is_err());
+    assert!(r.frame(1).is_ok());
+}
