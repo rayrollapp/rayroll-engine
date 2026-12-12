@@ -89,3 +89,15 @@ fn text_and_vector_shapes_render() {
         );
     }
 }
+
+#[test]
+fn image_and_svg() {
+    let tmp = scratch("assets");
+    fs::write(tmp.0.join("x.svg"),r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#).unwrap();
+    let s = tiny_scene(json!([{"kind":"svg","src":"x.svg"}]));
+    let png = velora::frame_png(&s, &tmp.0, 0).unwrap();
+    fs::write(tmp.0.join("x.png"), png).unwrap();
+    let s = tiny_scene(json!([{"kind":"image","src":"x.png"}]));
+    let mut r = Renderer::new(&s, &tmp.0).unwrap();
+    assert_eq!(&r.frame(0).unwrap()[4092..], &[255, 0, 0, 255]);
+}
