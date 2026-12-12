@@ -168,3 +168,26 @@ fn collapsed_morph_is_empty_for_one_frame_then_recovers() {
         assert_eq!(r.frame(3).unwrap(), before);
     }
 }
+
+#[test]
+fn svg2_references_render_and_override_legacy_attributes() {
+    let body = r##"<defs><rect id="tile" width="12" height="12" fill="lime"/></defs>
+      <use id="copy" href="#tile" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#missing"/>
+      <image x="24" width="12" height="12" id="photo" href='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'/>
+      <use y="42" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#tile"/>
+      <use x="24" y="42" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#missing" href="#tile"/>"##;
+    for y in [0, 16] {
+        let tracks = if y == 0 {
+            json!([])
+        } else {
+            json!([{"target":"#copy","y":y},{"target":"#photo","y":y}])
+        };
+        let (dir, s) = fixture(body, tracks);
+        let mut r = Renderer::new(&s, &dir.0).unwrap();
+        let frame = r.frame(0).unwrap();
+        assert_eq!(pixel(frame, 5, y + 5), [0, 255, 0]);
+        assert_eq!(pixel(frame, 29, y + 5), [255, 0, 0]);
+        assert_eq!(pixel(frame, 5, 47), [0, 255, 0]);
+        assert_eq!(pixel(frame, 29, 47), [0, 255, 0]);
+    }
+}
