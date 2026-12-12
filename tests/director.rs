@@ -27,3 +27,31 @@ fn templates_compile_to_reusable_core_scenes() {
         assert_eq!(renderer.frame(index).unwrap().len(), 320 * 180 * 4);
     }
 }
+
+#[test]
+fn catalog_paths_and_audio_are_local_to_their_declarations() {
+    let dir = common::scratch("library");
+    let lib = dir.0.join("lib");
+    fs::create_dir(&lib).unwrap();
+    fs::write(
+        lib.join("logo.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#,
+    )
+    .unwrap();
+    fs::write(dir.0.join("sound.wav"), []).unwrap();
+    fs::write(
+        lib.join("assets.json"),
+        json!({"assets":{"logo":{"kind":"svg","src":"logo.svg","metadata":{"key":42}}}})
+            .to_string(),
+    )
+    .unwrap();
+    let doc = json!({"library":"lib/assets.json","assets":{"music":{"kind":"audio","src":"sound.wav"}},
+        "sequence":[{"duration":1},{"duration":2,"nodes":[{"kind":"svg","asset":"logo"}],
+        "audio":[{"asset":"music","start":0.5,"duration":10}]}]});
+    let result = compile(doc, &dir.0).unwrap();
+    assert_eq!(result.inspect()["assets"]["logo"]["metadata"]["key"], 42);
+    let track = &result.scene.audio[0];
+    assert_eq!((track.start, track.duration), (1.5, Some(1.5)));
+    assert!(Path::new(&track.src).is_absolute());
+    result.scene.validate(Path::new(".")).unwrap();
+}
