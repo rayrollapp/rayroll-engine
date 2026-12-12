@@ -209,3 +209,24 @@ fn numbers_accept_scientific_notation() {
     )
     .unwrap();
 }
+
+#[test]
+fn spring_undershoot_does_not_mirror_the_layer() {
+    let nodes = json!([{"kind":"rectangle","x":30,"y":30,"width":20,"height":20,
+        "anchor_x":0,"anchor_y":0,
+        "scale":{"from":1,"to":0,"spring":{"mass":1,"stiffness":200,"damping":2}}}]);
+    let scene = compile(document(nodes), Path::new(".")).unwrap().scene;
+    assert!(scene.nodes[0].scale.at(0.2) < -0.5);
+    let mut renderer = Renderer::new(&scene, Path::new(".")).unwrap();
+    assert_eq!(pixel(renderer.frame(0).unwrap(), 40, 40), [255; 3]);
+    // The spring is negative at 0.2s. Nothing may appear mirrored through the anchor.
+    assert!(
+        renderer
+            .frame(2)
+            .unwrap()
+            .chunks(4)
+            .all(|p| p[..3] == [0; 3])
+    );
+    // It is positive again at 0.5s.
+    assert_eq!(pixel(renderer.frame(5).unwrap(), 32, 32), [255; 3]);
+}
