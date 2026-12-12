@@ -46,3 +46,20 @@ fn repeated_components_have_independent_ids_clocks_and_colors() {
     assert_eq!(pixel(f, 43, 1), [0, 0, 255]);
     assert_eq!(r.frame(0).unwrap(), first);
 }
+
+#[test]
+fn masks_follow_the_layer_and_do_not_clear_siblings() {
+    let s = scene(json!([
+        {"kind":"rectangle","fill":"#0000ff"},
+        {"kind":"group","x":10,"width":30,"children":[{"kind":"rectangle","fill":"#ff0000"}],
+            "mask":{"kind":"rectangle","width":10,"x":"=time*20"}}
+    ]));
+    let mut r = Renderer::new(&s, Path::new(".")).unwrap();
+    let f = r.frame(0).unwrap();
+    assert_eq!(pixel(f, 11, 7), [255, 0, 0]);
+    assert_eq!(pixel(f, 21, 7), [0, 0, 255]);
+    let f = r.frame(5).unwrap();
+    assert_eq!(pixel(f, 11, 7), [0, 0, 255]);
+    assert_eq!(pixel(f, 21, 7), [255, 0, 0]);
+    assert_eq!(pixel(f, 44, 7), [0, 0, 255]);
+}
