@@ -101,3 +101,68 @@ fn image_and_svg() {
     let mut r = Renderer::new(&s, &tmp.0).unwrap();
     assert_eq!(&r.frame(0).unwrap()[4092..], &[255, 0, 0, 255]);
 }
+
+#[test]
+fn streamed_mp4_with_audio_and_independent_trims() {
+    let tmp = scratch("media");
+    common::tone(&tmp.0.join("tone.wav"));
+    let input:Scene=serde_json::from_value(json!({"width":32,"height":32,"duration":1,"fps":4,
+        "audio":[{"src":"tone.wav","start":0.25,"volume":0.5},{"src":"tone.wav","start":0.5,"trim":0.25,"volume":0.5}],
+        "nodes":[{"kind":"rectangle","fill":"#ff0000","duration":0.5},{"kind":"rectangle","fill":"#0000ff","start":0.5}]})).unwrap();
+    let output = tmp.0.join("x.mp4");
+    let backend = velora::render_mp4_backend(&input, &tmp.0, &output).unwrap();
+    match std::env::var("VELORA_BACKEND").as_deref() {
+        Ok("metal") => assert_eq!(backend, "metal-videotoolbox"),
+        Ok("cpu") => assert_eq!(backend, "cpu-libx264"),
+        _ => assert!(matches!(backend, "metal-videotoolbox" | "cpu-libx264")),
+    }
+    let hashes = ffmpeg()
+        .args(["-v", "error", "-i"])
+        .arg(&output)
+        .args([
+            "-map",
+            "0:v:0",
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "framemd5",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        hashes.status.success(),
+        "{}",
+        String::from_utf8_lossy(&hashes.stderr)
+    );
+    let hashes = String::from_utf8(hashes.stdout).unwrap();
+    assert!(hashes.contains("#tb 0: 1/4"), "{hashes}");
+    let pts: Vec<_> = hashes
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .map(|row| {
+            row.split(',')
+                .nth(2)
+                .unwrap()
+                .trim()
+                .parse::<i64>()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(pts, [0, 1, 2, 3]);
+    let audio = common::audio_samples(&output);
+    assert!(
+        (95000..=99000).contains(&audio.len()),
+        "audio bytes {}",
+        audio.len()
+    );
+    assert!(audio[..18000].iter().all(|b| *b == 0));
+    assert!(audio[32000..].iter().any(|b| *b != 0));
+    let s:Scene=serde_json::from_value(json!({"width":64,"height":32,"duration":1.5,"fps":4,
+        "nodes":[{"kind":"video","width":32,"src":"x.mp4"},{"kind":"video","x":32,"width":32,"src":"x.mp4","trim":0.5}]})).unwrap();
+    let mut r = Renderer::new(&s, &tmp.0).unwrap();
+    let first = r.frame(0).unwrap().to_vec();
+    assert!(first[0] > 200 && first[130] > 200);
+    assert!(r.frame(5).unwrap()[2] > 200);
+    assert_eq!(r.frame(0).unwrap(), first);
+}
