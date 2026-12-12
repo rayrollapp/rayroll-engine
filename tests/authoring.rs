@@ -120,3 +120,34 @@ fn malformed_or_unbounded_inputs_fail() {
     assert!(r.frame(5).is_err());
     assert!(r.frame(1).is_ok());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn metal_drains_short_and_long_queues_in_order() {
+    if std::env::var("VELORA_BACKEND").as_deref() != Ok("metal") {
+        return;
+    }
+    let tmp = common::scratch("pipeline");
+    for count in [1, 2, 3, 17] {
+        let mut s =
+            scene(json!([{"kind":"rectangle","fill":"=hsl((round(time*10)%3)*120,100,50)"}]));
+        s.duration = f64::from(count) / 10.;
+        let file = tmp.0.join(format!("{count}.mp4"));
+        assert_eq!(
+            velora::render_mp4_backend(&s, &tmp.0, &file).unwrap(),
+            "metal-videotoolbox"
+        );
+        let raw = common::ffmpeg()
+            .args(["-v", "error", "-i"])
+            .arg(&file)
+            .args(["-vsync", "0", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        assert!(raw.status.success());
+        let size = 64 * 64 * 3;
+        assert_eq!(raw.stdout.len(), count as usize * size);
+        for i in 0..count as usize {
+            assert!(raw.stdout[i * size + i % 3] > 215, "out of order at {i}");
+        }
+    }
+}
