@@ -279,3 +279,93 @@ pub enum Effect {
     SlideDown,
     Wipe,
 }
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Value {
+    Constant(f32),
+    /// Arithmetic starting with =. Variables are time, duration, progress, index, count, width, height, PI and TAU.
+    Expression(#[schemars(extend("pattern"="^=", "maxLength"=1024))] Expression),
+    Spring(Spring),
+    Keyframes(#[schemars(length(min = 1))] Vec<Keyframe>),
+}
+
+impl Default for Value {
+    fn default() -> Self {
+        Self::Constant(0.0)
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Keyframe {
+    #[schemars(range(min = 0))]
+    /// Seconds from this node’s start, strictly increasing.
+    pub time: f64,
+    pub value: f32,
+    #[serde(default)]
+    /// Curve leading from this keyframe to the next.
+    pub easing: Easing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Easing {
+    #[default]
+    Linear,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+    Spring,
+    Step,
+}
+
+impl Easing {
+    pub(crate) fn sample(self, t: f64) -> f64 {
+        match self {
+            Self::Linear => t,
+            Self::EaseIn => t * t,
+            Self::EaseOut => t * (2.0 - t),
+            Self::EaseInOut => t * t * (3.0 - 2.0 * t),
+            Self::Spring => 1.0 - (1.0 - t).powi(3) * (10.0 * t).cos(),
+            Self::Step => 0.0,
+        }
+    }
+}
+
+// Carry the clock's original precision into nested clips. Subtracting a
+// large start time can leave a small local time with a much larger error.
+#[derive(Clone, Copy)]
+pub(crate) struct Sample {
+    pub seconds: f64,
+    tolerance: f64,
+    pub duration: f64,
+    pub canvas: (u32, u32),
+    pub instance: [u32; 2],
+}
+
+impl Sample {
+    pub fn new(seconds: f64) -> Self {
+        Self {
+            seconds,
+            duration: 1.,
+            canvas: (1, 1),
+            instance: [0, 1],
+            tolerance: 8.0 * f64::EPSILON * seconds.abs(),
+        }
+    }
+
+    pub fn reached(self, boundary: f64) -> bool {
+        self.seconds >= boundary || boundary - self.seconds <= self.tolerance
+    }
+
+    pub fn frame(self, fps: u32) -> u32 {
+        let frames = self.seconds * f64::from(fps);
+        let nearest = frames.round();
+        if (frames - nearest).abs() <= self.tolerance * f64::from(fps) {
+            nearest as u32
+        } else {
+            frames.floor() as u32
+        }
+    }
+}
