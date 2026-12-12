@@ -137,3 +137,34 @@ fn invalid_svg_tracks_fail_before_rendering() {
     let (dir, s) = fixture(r#"<g id="a"/><g id="a"/>"#, json!([{"target":"#a"}]));
     assert!(Renderer::new(&s, &dir.0).is_err());
 }
+
+#[test]
+fn collapsed_morph_is_empty_for_one_frame_then_recovers() {
+    let morph = json!({"to":"M52 20 L12 20","progress":progress()});
+    let (dir, svg) = fixture(
+        r#"<path id="line" d="M12 20 L52 20" stroke="white" stroke-width="4" fill="none"/>"#,
+        json!([{"target":"#line","morph":morph,"reveal":0.5}]),
+    );
+    let native = common::scene(
+        json!([{"kind":"path","path":"M12 20 L52 20",
+        "stroke":"#ffffff","stroke_width":4,"fill":"#00000000","morph":morph,"reveal":0.5}]),
+        64,
+        10,
+        1.,
+    );
+    for scene in [&svg, &native] {
+        let mut r = Renderer::new(scene, &dir.0).unwrap();
+        let before = r.frame(3).unwrap().to_vec();
+        assert_eq!(pixel(&before, 29, 20), [255; 3]);
+        assert!(
+            r.frame(4)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[..3] == [0; 3])
+        );
+        assert_eq!(pixel(r.frame(5).unwrap(), 35, 20), [255; 3]);
+        assert_eq!(r.frame(3).unwrap(), before);
+    }
+}
