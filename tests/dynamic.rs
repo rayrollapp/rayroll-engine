@@ -230,3 +230,50 @@ fn spring_undershoot_does_not_mirror_the_layer() {
     // It is positive again at 0.5s.
     assert_eq!(pixel(renderer.frame(5).unwrap(), 32, 32), [255; 3]);
 }
+
+#[test]
+fn expansion_errors_name_the_authored_node() {
+    let rect = json!({"kind":"rectangle"});
+    for (nodes, expected) in [
+        (
+            json!([rect, {"kind":"rectangle","repeat":0}]),
+            "nodes[1]: repeat must be at least 1",
+        ),
+        (
+            json!([{"kind":"rectangle","repeat":-1}]),
+            "nodes[0]: repeat must be a positive integer",
+        ),
+        (
+            json!([{"kind":"rectangle","repeat":20001}]),
+            "nodes[0]: expanded node limit of 20000 exceeded",
+        ),
+        (
+            json!([rect, {"kind":"group","repeat":200,"children":[rect, {"kind":"rectangle","repeat":200}]}]),
+            "nodes[1].children[1]: expanded node limit of 20000 exceeded",
+        ),
+        (
+            json!([{"kind":"rectangle","mask":{"kind":"ellipse","repeat":2}}]),
+            "nodes[0]: mask: wrap repeated masks in a group",
+        ),
+        (
+            json!([{"kind":"rectangle","mask":{"kind":"group","children":[{"kind":"ellipse","repeat":0}]}}]),
+            "nodes[0].mask.children[0]: repeat must be at least 1",
+        ),
+        (
+            json!([rect, {"use":"missing-component"}]),
+            "nodes[1]: component missing-component: unknown component",
+        ),
+    ] {
+        let message = rejection(document(nodes), Path::new("."));
+        assert!(message.starts_with(expected), "{message}");
+    }
+    let project = json!({"library":{"components":{"card":{"nodes":[
+            {"kind":"group","children":[rect, {"kind":"rectangle","repeat":0}]}]}}},
+        "sequence":[{"duration":1,"nodes":[rect]},{"duration":1,"nodes":[rect, {"use":"card"}]}]});
+    let message = rejection(project, Path::new("."));
+    assert!(
+        message
+            .starts_with("sequence[1].nodes[1].children[0].children[1]: repeat must be at least 1"),
+        "{message}"
+    );
+}
