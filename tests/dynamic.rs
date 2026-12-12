@@ -1,0 +1,133 @@
+pub mod common;
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+use velora::{Renderer, Scene, director::compile};
+
+fn document(nodes: Value) -> Value {
+    json!({"width":64,"height":64,"fps":10,"duration":2,"nodes":nodes})
+}
+// What the check command runs before it reports success.
+fn checked(document: Value, base: &Path) -> anyhow::Result<Scene> {
+    let scene = compile(document, base)?.scene;
+    Renderer::new(&scene, base)?;
+    scene.validate_frames(base)?;
+    Ok(scene)
+}
+fn rejection(document: Value, base: &Path) -> String {
+    match checked(document.clone(), base) {
+        Ok(_) => panic!("scene should be rejected: {document}"),
+        Err(error) => format!("{error:#}"),
+    }
+}
+fn pixel(f: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let i = (64 * y + x) * 4;
+    f[i..i + 3].try_into().unwrap()
+}
+
+#[test]
+fn check_finds_the_first_failing_frame_of_computed_values() {
+    let dir = common::scratch("dynamic");
+    fs::write(
+        dir.0.join("e.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect id="r" width="8" height="8"/><path id="p" d="M0 0H9" stroke="red"/></svg>"#,
+    )
+    .unwrap();
+    let pole = "=1/(time-1)";
+    let hsl = "=hsl(0,time*100,50)";
+    for (nodes, expected) in [
+        (
+            json!([{"kind":"rectangle","opacity":"=time"}]),
+            "nodes[0]: frame 11: invalid opacity value 1.1 at 1.1s",
+        ),
+        (
+            json!([{"kind":"rectangle"},{"kind":"rectangle","x":pole}]),
+            "nodes[1]: frame 10: invalid x value NaN at 1s",
+        ),
+        (
+            json!([{"kind":"rectangle","scale":"=1-time"}]),
+            "nodes[0]: frame 11: invalid scale value",
+        ),
+        (
+            json!([{"kind":"rectangle","fill":hsl}]),
+            "nodes[0]: frame 11: fill: invalid HSL components (0, 110, 50) at 1.1s",
+        ),
+        (
+            json!([{"kind":"rectangle","stroke":[{"time":0,"value":"#ff0000"},{"time":1,"value":hsl}]}]),
+            "nodes[0]: frame 11: stroke: invalid HSL",
+        ),
+        (
+            json!([{"kind":"rectangle","gradient":{"from":"#000000","to":hsl}}]),
+            "nodes[0]: frame 11: gradient.to: invalid HSL",
+        ),
+        (
+            json!([{"kind":"rectangle","gradient":{"from":"#000000","to":"#ffffff","angle":pole}}]),
+            "nodes[0]: frame 10: invalid gradient angle value NaN",
+        ),
+        (
+            json!([{"kind":"path","path":"M0 0H9","reveal":pole}]),
+            "nodes[0]: frame 10: invalid reveal value NaN",
+        ),
+        (
+            json!([{"kind":"path","path":"M0 0H9","morph":{"to":"M0 0H5","progress":pole}}]),
+            "nodes[0]: frame 10: invalid morph.progress value NaN",
+        ),
+        (
+            json!([{"kind":"rectangle","motion_path":{"path":"M0 0H9","progress":pole}}]),
+            "nodes[0]: frame 10: invalid motion_path.progress value NaN",
+        ),
+        (
+            json!([{"kind":"rectangle","z":"=time*1200"}]),
+            "nodes[0]: frame 10: projection reaches the near plane",
+        ),
+        (
+            json!([{"kind":"svg","src":"e.svg","elements":[{"target":"#r","x":pole}]}]),
+            "nodes[0]: frame 10: invalid #r x value NaN at 1s",
+        ),
+        (
+            json!([{"kind":"svg","src":"e.svg","elements":[{"target":"#p","reveal":pole}]}]),
+            "nodes[0]: frame 10: invalid #p reveal value NaN",
+        ),
+        (
+            json!([{"kind":"svg","src":"e.svg","elements":[{"target":"#r","opacity":"=time"}]}]),
+            "nodes[0]: frame 11: invalid #r opacity value 1.1",
+        ),
+        // A constant expression on a path or SVG track is tested at time 0.
+        (
+            json!([{"kind":"svg","src":"e.svg","elements":[{"target":"#r","x":"=1/0"}]}]),
+            "nodes[0]: invalid #r x value NaN at 0s",
+        ),
+        (
+            json!([{"kind":"path","path":"M0 0H9","reveal":"=sqrt(0-1)"}]),
+            "nodes[0]: invalid reveal value NaN at 0s",
+        ),
+        // Computed SVG offsets keep the coordinate limit of constants.
+        (
+            json!([{"kind":"svg","src":"e.svg","elements":[{"target":"#r","x":"=time*100000000"}]}]),
+            "nodes[0]: frame 2: invalid #r x value 20000000 at 0.2s",
+        ),
+        // Local clocks follow nested starts, masks and repeat instances.
+        (
+            json!([{"kind":"group","start":0.5,"children":[
+                {"kind":"rectangle"},{"kind":"rectangle","start":0.25,"x":"=1/(time-0.25)"}]}]),
+            "nodes[0]: children[1]: frame 10: invalid x value NaN at 0.25s",
+        ),
+        (
+            json!([{"kind":"rectangle","start":1,"mask":{"kind":"ellipse","fill":"=hsl(0,time*200,50)"}}]),
+            "nodes[0]: mask: frame 16: fill: invalid HSL",
+        ),
+        (
+            json!([{"kind":"rectangle","repeat":3,"x":"=1/(time*10-index-5)"}]),
+            "nodes[0]: frame 5: invalid x value NaN at 0.5s",
+        ),
+    ] {
+        let message = rejection(document(nodes), &dir.0);
+        assert!(message.contains(expected), "{message}");
+    }
+    let mut scene = document(json!([]));
+    scene["background"] = json!(hsl);
+    let message = rejection(scene, &dir.0);
+    assert!(
+        message.contains("background: frame 11: invalid HSL"),
+        "{message}"
+    );
+}
