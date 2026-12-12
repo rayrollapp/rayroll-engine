@@ -63,3 +63,19 @@ fn masks_follow_the_layer_and_do_not_clear_siblings() {
     assert_eq!(pixel(f, 21, 7), [255, 0, 0]);
     assert_eq!(pixel(f, 44, 7), [0, 0, 255]);
 }
+
+#[test]
+fn blends_and_animated_gradient() {
+    let s = scene(json!([{"kind":"rectangle","fill":"#ff0000"},
+        {"kind":"rectangle","width":16,"fill":"#00ffff","blend":"multiply"},
+        {"kind":"rectangle","x":16,"width":16,"fill":"#00ffff","blend":"screen"},
+        {"kind":"rectangle","x":32,"width":32,"gradient":{"angle":"=180*time",
+          "from":[{"time":0,"value":"#ff0000"},{"time":0.5,"value":"#00ff00"}],"to":"#0000ff"}}]));
+    let mut r = Renderer::new(&s, Path::new(".")).unwrap();
+    let f = r.frame(0).unwrap();
+    assert_eq!(pixel(f, 5, 2), [0; 3]);
+    assert_eq!(pixel(f, 21, 2), [255; 3]);
+    assert!(pixel(f, 33, 61)[0] > 222);
+    let f = r.frame(5).unwrap();
+    assert!(pixel(f, 58, 2)[1] > 222 && pixel(f, 33, 61)[2] > 222);
+}
