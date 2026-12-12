@@ -29,3 +29,21 @@ fn depth_scales_a_group_around_its_anchor_without_reordering() {
     assert_eq!(pixel(frame, 45, 32), [255, 0, 0]);
     assert_eq!(pixel(frame, 32, 32), [0, 255, 0]);
 }
+
+#[test]
+fn animated_tilt_magnifies_the_near_edge() {
+    for (axis, near, far) in [
+        ("tilt_y", (22, 15), (36, 15)),
+        ("tilt_x", (15, 42), (15, 28)),
+    ] {
+        let s = scene(json!([{
+            "kind":"rectangle","x":16,"y":16,"width":32,"height":32,
+            (axis):[{"time":0,"value":0},{"time":0.5,"value":60}]
+        }]));
+        let mut renderer = Renderer::new(&s, Path::new(".")).unwrap();
+        assert_eq!(pixel(renderer.frame(0).unwrap(), near.0, near.1), [0; 3]);
+        let frame = renderer.frame(5).unwrap();
+        assert_eq!(pixel(frame, near.0, near.1), [255; 3], "{axis}");
+        assert_eq!(pixel(frame, far.0, far.1), [0; 3], "{axis}");
+    }
+}
