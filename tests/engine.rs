@@ -194,3 +194,14 @@ fn nested_boundaries_and_step_keys() {
     assert_eq!(r.frame(2).unwrap()[0], 0);
     assert_eq!(r.frame(3).unwrap()[0], 255);
 }
+
+#[test]
+fn malformed_path_returns_json_instead_of_panicking() {
+    let output = common::stdin(
+        "check",
+        br#"{"duration":1,"nodes":[{"kind":"path","path":"M0 0\u0000Z"}]}"#,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let msg: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert!(msg["error"].as_str().unwrap().contains("NUL"));
+}
