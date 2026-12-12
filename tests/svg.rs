@@ -248,3 +248,17 @@ fn unit_viewbox_keeps_curves_visible_for_motion_and_reveal() {
     assert!(pixel(f, 23, 16)[1] > 64);
     assert_eq!(pixel(f, 41, 16), [0, 0, 0]);
 }
+
+#[test]
+fn reveal_keeps_round_dots_in_sequence() {
+    let (dir, scene) = fixture(
+        r#"<path id="ink" d="M8 8 L8 8 M8 20 H40 M48 8 L48 8 M8 32 H40" fill="none" stroke="white" stroke-width="6" stroke-linecap="round"/>"#,
+        json!([{"target":"#ink","reveal":progress()}]),
+    );
+    let mut r = Renderer::new(&scene, &dir.0).unwrap();
+    for (i, first, second) in [(0, 0, 0), (2, 255, 0), (6, 255, 255), (2, 255, 0)] {
+        let f = r.frame(i).unwrap();
+        assert_eq!(pixel(f, 8, 8)[0], first);
+        assert_eq!(pixel(f, 48, 8)[0], second);
+    }
+}
