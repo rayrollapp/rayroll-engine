@@ -101,3 +101,69 @@ pub(crate) fn validate(elements: &[Element], duration: f64) -> Result<()> {
     }
     Ok(())
 }
+
+fn lookup(dom: &mut svg::Dom, id: &str) -> Result<svg::TypedNode> {
+    let key = CString::new(id)?;
+    // SAFETY: in pinned skia-safe 0.90.0, Dom and Node are repr(transparent)
+    // RCHandles over NonNull of their respective Skia objects. The mapper owns
+    // its sk_sp. Borrow the checked pointer slot only long enough to clone the
+    // handle (SkRefCnt::ref); never take ownership of the mapper's reference.
+    unsafe {
+        let raw = ptr::from_mut(dom)
+            .cast::<*mut skia_bindings::SkSVGDOM>()
+            .read();
+        let slot = skia_bindings::SkSVGDOM_findNodeById(raw, key.as_ptr());
+        ensure!(
+            !slot.is_null() && !(*slot).fPtr.is_null(),
+            "missing or unsupported SVG target #{id}"
+        );
+        let borrowed = ptr::addr_of!((*slot).fPtr).cast::<svg::Node>();
+        Ok((*borrowed).clone().typed())
+    }
+}
+
+fn replace_path(node: &mut svg::Path, mut next: sk::Path) {
+    // The 0.90 wrapper passes a non-trivial SkPath by value across C ABI.
+    // Use the pointer-only swap instead. SAFETY: RCHandle and Handle are
+    // transparent in this pinned release. getPath returns the address of the
+    // mutable fPath member (SkSVGNode.h SVG_ATTR). No other references to that
+    // member are live here, and this instance is never shared across renderers.
+    // The old value moves into next and drops normally after the swap.
+    unsafe {
+        let raw = ptr::from_mut(node)
+            .cast::<*mut skia_bindings::SkSVGPath>()
+            .read();
+        let current = skia_bindings::C_SkSVGPath_getPath(raw).cast_mut();
+        skia_bindings::SkPath_swap(current, ptr::from_mut(&mut next).cast());
+    }
+}
+
+fn transformable(node: &T) -> Result<&svg::TransformableNode> {
+    Ok(match node {
+        T::G(n) => n,
+        T::Rect(n) => n,
+        T::Circle(n) => n,
+        T::Ellipse(n) => n,
+        T::Path(n) => n,
+        T::Line(n) => n,
+        T::Polyline(n) | T::Polygon(n) => n,
+        T::Image(n) => n,
+        T::Text(n) => n,
+        T::Use(n) => n,
+        _ => bail!("unsupported SVG target type"),
+    })
+}
+
+struct Binding<'a> {
+    element: &'a Element,
+    route: Option<Route<'a>>,
+    geometry: Option<(svg::Path, Geometry<'a>)>,
+    node: svg::TransformableNode,
+    original: Matrix,
+    opacity: f32,
+}
+
+pub(crate) struct Document<'a> {
+    dom: svg::Dom,
+    bindings: Vec<Binding<'a>>,
+}
