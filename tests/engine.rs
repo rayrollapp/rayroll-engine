@@ -41,3 +41,17 @@ fn overlapping_children_share_group_opacity() {
     let mut r = Renderer::new(&s, Path::new(".")).unwrap();
     assert!((127..=128).contains(&r.frame(0).unwrap()[0]));
 }
+
+#[test]
+fn row_places_children_in_order() {
+    let s = tiny_scene(
+        json!([{"kind":"group","layout":"row","justify":"center","gap":4,"children":[
+            {"kind":"rectangle","width":6,"fill":"#ff0000"},{"kind":"rectangle","width":6,"fill":"#00ff00"}
+        ]}]),
+    );
+    let mut r = Renderer::new(&s, Path::new(".")).unwrap();
+    let p = r.frame(0).unwrap();
+    assert_eq!(&p[32..36], &[255, 0, 0, 255]);
+    assert_eq!(&p[60..64], &[0, 0, 0, 255]);
+    assert_eq!(&p[72..76], &[0, 255, 0, 255]);
+}
