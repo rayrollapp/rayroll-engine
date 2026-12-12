@@ -290,3 +290,139 @@ impl DecoderProcess {
         Ok(true)
     }
 }
+
+/// Configured executable, or the platform's PATH lookup by default.
+pub fn ffmpeg_executable() -> PathBuf {
+    env::var_os("VELORA_FFMPEG").map_or_else(|| "ffmpeg".into(), PathBuf::from)
+}
+
+fn ffmpeg() -> Command {
+    let mut command = Command::new(ffmpeg_executable());
+    command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    command
+}
+
+struct MediaProcess {
+    child: Child,
+    stderr: Option<JoinHandle<Vec<u8>>>,
+    action: &'static str,
+}
+
+impl MediaProcess {
+    fn spawn(command: &mut Command, action: &'static str) -> Result<Self> {
+        let program = command.get_program().to_string_lossy().into_owned();
+        let child = command
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("start {program} to {action}"))?;
+        let mut process = Self {
+            child,
+            stderr: None,
+            action,
+        };
+        let stderr = process
+            .child
+            .stderr
+            .take()
+            .context("FFmpeg error pipe is missing")?;
+        let reader = thread::Builder::new().name("velora-ffmpeg-stderr".into());
+        process.stderr = Some(
+            reader
+                .spawn(move || collect_stderr(stderr))
+                .context("read FFmpeg diagnostics")?,
+        );
+        Ok(process)
+    }
+
+    fn check(&mut self) -> Result<()> {
+        let action = self.action;
+        let status = self
+            .child
+            .wait()
+            .with_context(|| format!("wait for FFmpeg to {action}"))?;
+        let stderr = self
+            .stderr
+            .take()
+            .and_then(|reader| reader.join().ok())
+            .unwrap_or_default();
+        if !status.success() {
+            let diagnostics = String::from_utf8_lossy(&stderr);
+            let diagnostics = diagnostics.trim();
+            if diagnostics.is_empty() {
+                bail!("FFmpeg could not {action} ({status})");
+            }
+            bail!("FFmpeg could not {action} ({status}): {diagnostics}");
+        }
+        Ok(())
+    }
+}
+
+impl Drop for MediaProcess {
+    fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn collect_stderr(mut input: impl Read) -> Vec<u8> {
+    const LIMIT: usize = 32 * 1024;
+    let mut collected = Vec::new();
+    let mut chunk = [0; 4096];
+    loop {
+        match input.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                collected.extend_from_slice(&chunk[..read]);
+                let excess = collected.len().saturating_sub(LIMIT);
+                collected.drain(..excess);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    collected
+}
+
+struct TemporaryOutput(PathBuf);
+
+impl TemporaryOutput {
+    fn publish(&self, output: &Path) -> Result<()> {
+        let metadata = fs::metadata(&self.0).context("check encoded MP4")?;
+        ensure!(metadata.len() > 0, "FFmpeg produced an empty MP4");
+        // Publish only a completed file, without replacing a concurrent writer.
+        // TemporaryOutput drops the other link after publication.
+        fs::hard_link(&self.0, output).with_context(|| format!("save MP4 to {}", output.display()))
+    }
+
+    fn new(output: &Path) -> Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // FFmpeg can interpret relative directories as options or protocols.
+        let output = std::path::absolute(output)?;
+        let parent = output.parent().context("MP4 output needs a file name")?;
+        let name = output.file_name().context("MP4 output needs a file name")?;
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let candidate = format!(".velora-{}-{id}.mp4", std::process::id());
+            if name == candidate.as_str() {
+                continue;
+            }
+            let path = parent.join(candidate);
+            match OpenOptions::new().create_new(true).write(true).open(&path) {
+                Ok(_) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("create MP4 beside {}", output.display()));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for TemporaryOutput {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
