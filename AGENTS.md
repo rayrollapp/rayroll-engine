@@ -1,0 +1,78 @@
+# Velora
+
+Velora renders local JSON scenes with Rust, Skia, Taffy and FFmpeg. Run commands from this directory with stable Rust and Cargo. FFmpeg needs libx264 and AAC. Set `VELORA_FFMPEG` to the executable if it is outside PATH. Keep machine-specific paths in the ignored `.cargo/config.toml`.
+
+On macOS, Velora uses Metal by default and shares MP4 frames with VideoToolbox. Read the CLI result’s `backend` field to see the active path. Set `VELORA_BACKEND=metal` to require hardware or `VELORA_BACKEND=cpu` for software. The default `auto` allows CPU fallback. The Apple bridge in `src/apple.m` needs the macOS SDK. Run the integration suite with both backend settings when changing `src/metal.rs` or the bridge.
+
+## Author a scene
+
+- Get the current JSON Schema with `cargo run --quiet --locked -- schema`. Generate only fields it accepts.
+- Validate with `cargo run --quiet --locked -- check scene.json`. Use `-` for stdin. Paths resolve from the scene file's parent or the working directory for stdin. Validation checks timing, assets and structure. Media stream decoding happens at render time.
+- For a requested still use `cargo run --quiet --locked -- frame scene.json 0 still.png`. For a requested video use `cargo run --quiet --locked -- render scene.json out.mp4`. Use a new output path. Never render a preview or an export just to edit a template.
+- Each command writes one JSON value to stdout on success. On failure read the JSON error on stderr and check the nonzero exit status.
+
+```json
+{
+  "width": 640, "height": 360, "fps": 30, "duration": 2,
+  "background": "#101820",
+  "nodes": [
+    {
+      "kind": "ellipse", "id": "dot", "fill": "#40DDB0",
+      "width": 48, "height": 48, "y": 156,
+      "x": [{"time": 0, "value": 40, "easing": "ease_in_out"}, {"time": 1.5, "value": 552}]
+    }
+  ]
+}
+```
+
+Use pixels, seconds, clockwise degrees and #RRGGBB or #RRGGBBAA. Frames are zero-based. A node starts relative to its parent and disappears at its end. Keyframe times are local to the node. Easing belongs to the outgoing interval. Later siblings paint on top.
+
+Only groups contain children. Free layout uses top-left offsets. In row and column layouts offsets apply after layout. Specify sizes for flex children. Unspecified dimensions fill the parent content area except for measured text. Paths use local SVG path coordinates. Shape gradients and strokes apply to rectangles, ellipses and paths. Media fills its box. Video holds the last decoded frame. Add sound explicitly in the scene audio array, including sound from a video. Font availability affects text metrics.
+
+## Animate SVG and paths
+
+- Give an SVG node an `elements` array. Each entry uses one literal `target` such as `"#wheel"`. Only targeted IDs need to be unique. Animate `x`, `y`, `rotation`, `scale` or `opacity` with constants or node-local keyframes. Use `pivot: [x, y]` in the element's local SVG units. Original transforms and parent motion are preserved. Opacity multiplies the authored value.
+- A `motion_path` takes SVG path data in `path`, a `progress` track from 0 to 1 by distance and optional `orient: true` to follow the tangent. A node's anchor follows coordinates relative to its layout origin. A native path with omitted dimensions uses its original drawing bounds on those axes. An SVG element's pivot follows coordinates in its parent SVG space. Motion routes require positive length.
+- On native paths and SVG path elements, `reveal` is a 0–1 track for visible length. Use an unfilled stroke for line drawing. `morph` takes destination path data in `to` and a 0–1 `progress` track. Both paths need matching verbs and conic weights.
+- Animated artwork accepts UTF-8, UTF-16 with a byte order mark and XML-declared ISO-8859-1. Prefer UTF-8 with declared namespace prefixes and no custom entities. Static files retain Skia's native parser fallback. Keep coordinates, geometry sizes, scales, pivots and path control points within ±16,777,216 (the exact integer limit of 32-bit floats).
+- Compatibility change: SVG2 `href` references such as `<use href="#tile"/>` now draw and take precedence over `xlink:href`. Older compositions can show previously invisible content. The 0.90.0 Skia pin protects two unsafe operations in svg.rs. Before any Skia upgrade recheck native handle layout, ID lookup ownership and the SVG path swap against the new source, then run the SVG tests on CPU and Metal.
+
+## Author a sequence
+
+Use `cargo run --quiet --locked -- schema project` or `schema library` for the authoring formats. Existing Core scenes still work. The following project uses the shipped library when saved at the repository root.
+
+```json
+{
+  "library": "library/default.json",
+  "sequence": [
+    {"template": "title", "params": {"title": "Opening"}},
+    {"template": "title", "params": {"title": "Closing"}, "transition": "dissolve"}
+  ]
+}
+```
+
+- `inspect project.json` reports shot times, overlaps and assets. `compile project.json` emits Core JSON to stdout. Named assets resolve to absolute paths on the compiling machine. Share the authoring files and media for portability. The existing check, frame and render commands accept either format.
+- A library may be inline. Asset entries have a kind, src and optional metadata. Paths in catalogs are relative to the file declaring the catalog. Direct src values are relative to the project. Project assets override the library catalog by name. Reference an entry using `"asset": "logo"` instead of src.
+- Use `${name}` in template values. Whole slots preserve JSON types. Parameters on a shot override project parameters, which override library tokens. Repeated IDs are scoped by shot index.
+- A named motion supplies keyframes or transitions. Avoid explicit properties that the motion already sets. Stagger on a group or shot delays siblings by index times the delay in seconds. A shot transition overlaps the previous shot, with incoming content painted on top. Set a shot background for full-frame dissolves. Shot audio starts locally and ends at the shot boundary.
+- Keyframe tilt_x and tilt_y in degrees and z in pixels. Positive z moves toward the viewer. The scene shares focal_distance (default 1200 pixels). Stay clear of the camera plane. Layers retain sibling order.
+
+## Compute values and reuse nodes
+
+These fields work in plain scenes and in sequence shots.
+
+- An animated number also accepts a string starting with `=`, such as `"x": "=width / 2 + 40 * sin(TAU * time)"`. Operators are `+ - * / %` with parentheses. Variables are `time` and `duration` (node-local seconds), `progress` (time / duration), `index` and `count` (the nearest repeat, otherwise 0 and 1), `width` and `height` (the canvas, not the node), `PI` and `TAU`. Functions are `sin cos tan abs sqrt floor ceil round noise min max pow atan2`. Trigonometry uses radians. `noise(x)` is smooth, repeatable and between -1 and 1. Numbers may use scientific notation. An expression holds at most 1,024 characters and 96 terms. `${name}` slots are filled before parsing.
+- A computed value must be finite and stay within the range of a constant on every frame, for example opacity from 0 to 1 and scale of at least 0. Only `reveal` and path `progress` clamp to 0–1. `check` and `render` test every frame and name the first failing node and frame. `frame` tests time 0 and the frame it draws.
+- A spring is `{"from": 0, "to": 1, "spring": {"mass": 1, "stiffness": 200, "damping": 12}}` with optional `velocity` in units per second. It starts at node time 0. Mass and stiffness are positive and damping is not negative. `from` and `to` follow the range of a constant. Overshoot is allowed within the coordinate limit. Scale, sizes, radius and blur stop at 0 and opacity stays within 0–1.
+- A color also accepts `=hsl(h, s, l)` with hue in degrees and saturation and lightness from 0 to 100. Each part is an expression. `background`, `fill`, `stroke` and gradient stops take color keyframes such as `[{"time": 0, "value": "#FF0000", "easing": "ease_out"}, {"time": 1, "value": "=hsl(120, 100, 50)"}]`, mixed in RGBA. A gradient `angle` is an animated number.
+- `repeat` turns one node into siblings that read `index` and `count`. An expanded document holds at most 20,000 nodes. `stagger` on the same node delays each copy by index times the seconds given. Every start must stay inside the parent duration. Children read the index of the nearest repeated ancestor. An inner repeat hides the outer index, so offset an outer repeated group for rows and repeat inside it for columns.
+- `"use": "card"` places a component as a group. Do not add `kind` or `children`. The name is a library `components` entry or a local file such as `card.json` inside the project folder. A component is `{"props": {"size": 20}, "nodes": [...]}`. `props` on the node override those defaults in `${name}` slots. Nesting stops at 32 levels and components cannot recurse. Repeated and component IDs are scoped per copy.
+- `mask` takes one node whose alpha clips its layer. It uses the layer's box and clock. Wrap several shapes or a repeat in a group. `blend` is `normal`, `multiply`, `screen`, `overlay`, `add`, `difference` or `destination_in`.
+
+## Maintain the engine
+
+- Keep production code under 5,000 lines, including comments, blanks, Objective-C and build.rs. Check with `wc -l build.rs src/*`. Tests belong in tests/.
+- Director compiles project JSON into Core scenes using assets.rs and motion.rs. Core owns the scene clock, validation, layout, rendering and encoding. Keep preset and template lookup outside Core. The CLI lives in main.rs.
+- Windows and Linux use CPU rendering with FFmpeg. Windows builds use MSVC and the Windows SDK. Debian and Ubuntu builds need g++, pkg-config, libfontconfig1-dev, libfreetype6-dev and a system font such as fonts-dejavu-core. Install FFmpeg with libx264 and AAC and keep it on PATH.
+- Preserve frame-indexed time, clip-local decoding and streaming output. Keep the CLI noninteractive. Do not introduce a browser runtime.
+- For engine changes run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked`. Media tests use temporary files and require FFmpeg.
