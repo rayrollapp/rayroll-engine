@@ -64,3 +64,18 @@ fn invalid_camera_and_near_plane_poses_fail_validation() {
         assert!(format!("{error:#}").contains("near plane"));
     }
 }
+
+#[test]
+fn interpolated_and_nested_camera_crossings_fail_before_painting() {
+    for node in [
+        json!({"kind":"rectangle","z":[
+            {"time":0,"value":0,"easing":"spring"},{"time":1,"value":35}]}),
+        json!({"kind":"group","tilt_y":60,"children":[
+            {"kind":"rectangle","x":-24}]}),
+    ] {
+        let s = scene(json!([node]));
+        let mut renderer = Renderer::new(&s, Path::new(".")).unwrap();
+        let error = renderer.frame(3).unwrap_err();
+        assert!(format!("{error:#}").contains("plane"));
+    }
+}
