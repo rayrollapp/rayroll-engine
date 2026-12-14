@@ -1,3 +1,4 @@
+pub use crate::cache::cached;
 pub use crate::media::{Audio, ffmpeg_executable};
 #[cfg(target_os = "macos")]
 use crate::metal;
