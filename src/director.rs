@@ -490,7 +490,7 @@ impl Project {
         let mut timeline = Vec::new();
         let mut tracks = self.audio;
         let global_tracks = tracks.len();
-        let mut end = 0.;
+        let (mut end, mut error) = (0.0_f64, 0.0_f64);
         let mut previous = 0.;
         for (i, entry) in self.sequence.into_iter().enumerate() {
             let name = entry.template.clone();
@@ -509,9 +509,17 @@ impl Project {
                 overlap = tr.duration;
                 group["enter"] = serde_json::to_value(tr)?;
             }
-            let start = (end - overlap).max(0.);
+            // Carry fractional error across cuts without quantizing individual shots.
+            let mut advance = |delta: f64| {
+                let step = delta - error;
+                let next = end + step;
+                error = (next - end) - step;
+                end = next;
+                next
+            };
+            let start = advance(-overlap).max(0.);
             previous = shot.duration - overlap;
-            end = start + shot.duration;
+            advance(shot.duration);
             expansion
                 .expand(&mut shot.nodes, "nodes", &format!("{i}."), 0)
                 .with_context(|| format!("sequence[{i}].{}", expansion.path.join(".")))?;
