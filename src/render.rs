@@ -738,7 +738,24 @@ impl Frame<'_> {
             || blur > 0.
             || !layer.mask.is_empty()
             || n.blend != Blend::Normal;
-        if opacity < 1. || isolated {
+        let simple = matches!(n.kind, Kind::Ellipse | Kind::Rectangle);
+        let pad = || 2. * n.stroke_width.sample(t).max(0.) + 2. / m.min_scale() + 3. * blur;
+        let mut alpha = 1.;
+        // A single fill has no overlapping draws that require group compositing.
+        if simple && !isolated && n.stroke.is_none() {
+            alpha = opacity;
+        } else if opacity < 1.
+            && !isolated
+            && let Some(path_bounds) = path
+            && n.morph.is_none()
+            && n.reveal.is_none()
+            && !m.has_perspective()
+            && m.min_scale() >= f32::MIN_POSITIVE
+        {
+            // Include the default miter limit and two device pixels for hairlines and antialiasing.
+            let pad = pad();
+            c.save_layer_alpha_f(path_bounds.with_outset((pad, pad)), opacity);
+        } else if opacity < 1. || isolated {
             let mut p = Paint::default();
             p.set_alpha_f(opacity).set_blend_mode(n.blend.skia());
             let mut filter = displacement;
@@ -746,7 +763,19 @@ impl Frame<'_> {
                 filter = sk::image_filters::blur((blur, blur), None, filter, None);
             }
             p.set_image_filter(filter);
-            c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&p));
+            let rec = sk::canvas::SaveLayerRec::default().paint(&p);
+            if simple
+                && n.displacement.is_none()
+                && layer.mask.is_empty()
+                && n.blend == Blend::Normal
+                && !m.has_perspective()
+                && m.min_scale() >= f32::MIN_POSITIVE
+            {
+                let pad = pad();
+                c.save_layer(&rec.bounds(&bounds.with_outset((pad, pad))));
+            } else {
+                c.save_layer(&rec);
+            }
         }
         match &mut layer.content {
             Content::Group(children) => {
@@ -754,7 +783,15 @@ impl Frame<'_> {
             }
             Content::Shape(path) => {
                 let sampled = path.as_ref().map(|path| path.sample(t)).transpose()?;
-                shape(c, n, sampled.as_ref(), bounds, t, layer.texture.as_ref())?;
+                shape(
+                    c,
+                    n,
+                    sampled.as_ref(),
+                    bounds,
+                    t,
+                    layer.texture.as_ref(),
+                    alpha,
+                )?;
             }
             Content::Text(Some(text)) => text.paragraph.paint(c, (0., 0.)),
             Content::Text(None) => {}
@@ -863,6 +900,7 @@ fn shape(
     bounds: Rect,
     t: Sample,
     texture: Option<&sk::Shader>,
+    alpha: f32,
 ) -> Result<()> {
     let mut paint = Paint::default();
     paint.set_anti_alias(true).set_color(n.fill.sample(t)?);
@@ -891,6 +929,10 @@ fn shape(
             c.draw_round_rect(bounds, r, r, p);
         }
     };
+    if alpha < 1. {
+        let a = paint.alpha_f();
+        paint.set_alpha_f(a * alpha);
+    }
     draw(&paint);
     if let Some(stroke) = &n.stroke {
         paint
