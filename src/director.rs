@@ -2,14 +2,19 @@
 use crate::{
     assets::{self, Catalog},
     motion::{self, Preset},
-    scene::{Scene, Transition},
+    scene::{Node, Scene, Transition},
     validation::{lookup, not_blank, number, positive},
 };
 use anyhow::{Context, Result, ensure};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 type Params = BTreeMap<String, Value>;
 type Object = Map<String, Value>;
@@ -17,12 +22,12 @@ type Object = Map<String, Value>;
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Library {
-    /// Named arithmetic functions, e.g. {"wave":{"args":["x","a"],"body":"a*sin(x)"}}.
-    pub functions: BTreeMap<String, crate::expression::Function>,
     pub assets: Catalog,
     pub motions: BTreeMap<String, Preset>,
     pub transitions: BTreeMap<String, Transition>,
     pub tokens: Params,
+    /// Named arithmetic functions, e.g. {"wave":{"args":["x","a"],"body":"a*sin(x)"}}.
+    pub functions: BTreeMap<String, crate::expression::Function>,
     /// Shot bodies with textual or typed ${parameter} slots.
     pub templates: BTreeMap<String, Object>,
     pub components: BTreeMap<String, Component>,
@@ -55,10 +60,21 @@ pub struct Project {
     pub audio: Vec<Value>,
     /// Each entry is a shot or a template invocation. Later shots may overlap via transition.
     #[schemars(length(min = 1))]
-    pub sequence: Vec<Entry>,
+    pub sequence: Vec<Part>,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Part {
+    Include { include: String },
+    Shot(Box<Entry>),
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Chapter {
+    sequence: Vec<Entry>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub template: Option<String>,
@@ -96,10 +112,41 @@ pub struct Compiled {
 }
 
 impl Compiled {
+    /// Validate before emitting bytes, then expand just one shot at a time.
+    pub fn write_core(mut self, base: &Path, mut out: impl std::io::Write) -> Result<()> {
+        let Some(plan) = &self.scene.plan else {
+            return Ok(writeln!(out, "{}", self.json)?);
+        };
+        self.scene.validate(base)?;
+        let fields = self.json.as_object_mut().context("expected project")?;
+        let groups = fields.remove("nodes").context("expected shots")?;
+        write!(out, "{{")?;
+        for (key, value) in fields {
+            write!(out, "{}:{value},", json!(key))?;
+        }
+        write!(out, "\"nodes\":[")?;
+        let groups = groups.as_array().context("expected shots")?;
+        for (i, group) in groups.iter().enumerate() {
+            let mut group = group.clone();
+            group["children"] = plan.expanded(i, base)?;
+            let separator = if i == 0 { "" } else { "," };
+            write!(out, "{separator}{group}")?;
+        }
+        writeln!(out, "]}}")?;
+        Ok(())
+    }
+
+    pub fn at(&self, t: f64) -> Result<Value> {
+        let s = &self.scene;
+        ensure!((0.0..s.duration).contains(&t), "time outside scene");
+        ensure!(!self.timeline.is_empty(), "--at requires a sequence");
+        let rows = &self.timeline[s.active(s.clock(t))];
+        Ok(json!({"time":t,"timeline":rows}))
+    }
     pub fn inspect(&self) -> Value {
         let s = &self.scene;
         json!({"width":s.width,"height":s.height,"fps":s.fps,"duration":s.duration,
-            "frames":s.frames(),"audio_tracks":s.audio.len(),"timeline":self.timeline,"assets":self.assets})
+            "frames":s.frames(),"audio_tracks":s.audio.len(),"timeline":self.timeline,"assets":self.scene.plan.as_ref().map_or(&self.assets, |p| &p.lib.assets)})
     }
 }
 
@@ -164,29 +211,28 @@ pub struct Component {
     pub nodes: Vec<Value>,
 }
 
+const NODE_LIMIT: usize = 20_000;
 struct Expansion<'a> {
     base: &'a Path,
     lib: &'a Library,
-    globals: &'a Params,
     remaining: usize,
     serial: usize,
     stack: Vec<String>,
     /// Authored location of the node being expanded, for error messages.
     path: Vec<String>,
-    files: BTreeMap<String, Component>,
+    files: &'a mut BTreeMap<String, Component>,
 }
 
 impl<'a> Expansion<'a> {
-    fn new(base: &'a Path, lib: &'a Library, globals: &'a Params) -> Self {
+    fn new(base: &'a Path, lib: &'a Library, files: &'a mut BTreeMap<String, Component>) -> Self {
         Self {
             base,
             lib,
-            globals,
-            remaining: 20_000,
+            remaining: NODE_LIMIT,
             serial: 0,
             stack: vec![],
             path: vec![],
-            files: BTreeMap::new(),
+            files,
         }
     }
 
@@ -203,31 +249,19 @@ impl<'a> Expansion<'a> {
             component
         } else {
             // External components are local JSON files relative to the project.
-            if !self.files.contains_key(name) {
-                let mut file = self.base.join(name);
-                if file.extension().is_none() {
-                    file.set_extension("json");
-                }
-                ensure!(
-                    file.extension().is_some_and(|e| e == "json"),
-                    "expected a JSON component"
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.files.entry(name.into())
+            {
+                slot.insert(
+                    read_local(self.base, name)
+                        .with_context(|| format!("unknown component {name:?}"))?,
                 );
-                let path = file
-                    .canonicalize()
-                    .with_context(|| format!("unknown component {name:?}"))?;
-                ensure!(
-                    path.starts_with(self.base.join(".").canonicalize()?) && path.is_file(),
-                    "component must be a local project file"
-                );
-                self.files
-                    .insert(name.into(), serde_json::from_slice(&fs::read(path)?)?);
             }
             &self.files[name]
         };
-        let mut params = self.globals.clone();
+        let mut params = self.lib.tokens.clone();
         params.extend(component.props.clone());
-        if let Some(props) = object.remove("props") {
-            params.extend(serde_json::from_value::<Params>(props).context("invalid props")?);
+        if let Some(props) = take::<Params>(object, "props").context("invalid props")? {
+            params.extend(props);
         }
         let mut children = Value::Array(component.nodes.clone());
         substitute(&mut children, &params)?;
@@ -252,12 +286,9 @@ impl<'a> Expansion<'a> {
             } else {
                 format!("{list}[{i}]")
             });
-            let object = item.as_object_mut().context("expected a node object")?;
-            let repeat = object
-                .remove("repeat")
-                .map(serde_json::from_value::<u32>)
-                .transpose()
-                .context("repeat must be a positive integer")?;
+            let node = item.as_object_mut().context("expected a node object")?;
+            let repeat =
+                take::<u32>(node, "repeat").context("repeat must be a positive integer")?;
             let count = repeat.unwrap_or(1);
             ensure!(count > 0, "repeat must be at least 1");
             ensure!(
@@ -265,23 +296,36 @@ impl<'a> Expansion<'a> {
                 "expanded node limit of 20000 exceeded"
             );
             self.remaining -= count as usize;
-            let component = object
-                .remove("use")
-                .map(serde_json::from_value::<String>)
-                .transpose()?;
-            let interval = if repeat.is_some() {
-                object
-                    .remove("stagger")
-                    .map(serde_json::from_value::<f64>)
-                    .transpose()?
-                    .unwrap_or(0.)
-            } else {
-                0.
-            };
+            let component = take::<String>(node, "use")?;
+            let stagger = take::<f64>(node, "stagger")?;
             if let Some(name) = &component {
-                self.component(name, object)
+                self.component(name, node)
                     .with_context(|| format!("component {name}"))?;
                 self.stack.push(name.clone());
+            }
+            let group = node.get("kind").and_then(Value::as_str) == Some("group");
+            ensure!(
+                repeat.is_some() || stagger.is_none() || group && node.contains_key("children"),
+                "stagger requires a group with children"
+            );
+            assets::resolve(node, &self.lib.assets, self.base, false)?;
+            if let Some(name) = node.remove("motion") {
+                let key = name.as_str().context("motion must be a name")?;
+                lookup(&self.lib.motions, key, "motion")?.apply(node)?;
+            }
+            for key in ["enter", "exit"] {
+                if let Some(spec) = node.get_mut(key).filter(|v| v.is_string()) {
+                    *spec = serde_json::to_value(transition(spec.take(), self.lib)?)?;
+                }
+            }
+            // Each repeated follower references the guide in its enclosing scope.
+            for (field, key) in [("follow", "target"), ("curve", "guide")] {
+                if let Some(Value::String(target)) =
+                    node.get_mut(field).and_then(|f| f.get_mut(key))
+                {
+                    not_blank(target, "guide target")?;
+                    target.insert_str(0, scope);
+                }
             }
             let first = expanded.len();
             let serial = self.serial;
@@ -308,14 +352,16 @@ impl<'a> Expansion<'a> {
                 if let Some(Value::String(id)) = node.get_mut("id") {
                     not_blank(id, "id")?;
                     id.insert_str(0, &local);
+                    if !local.is_empty() {
+                        node.insert("id_prefix".into(), json!(local.len()));
+                    }
                 }
                 if let Some(children) = node.get_mut("children") {
-                    self.expand(
-                        children.as_array_mut().context("expected children array")?,
-                        "children",
-                        &local,
-                        depth + 1,
-                    )?;
+                    let children = children.as_array_mut().context("expected children array")?;
+                    self.expand(children, "children", &local, depth + 1)?;
+                    if repeat.is_none() {
+                        motion::stagger(children, stagger.unwrap_or(0.))?;
+                    }
                 }
                 if let Some(mask) = node.get_mut("mask").filter(|v| !v.is_null()) {
                     let mut masks = vec![mask.take()];
@@ -328,7 +374,7 @@ impl<'a> Expansion<'a> {
             if component.is_some() {
                 self.stack.pop();
             }
-            if interval != 0. {
+            if let Some(interval) = stagger.filter(|_| repeat.is_some()) {
                 motion::stagger(&mut expanded[first..], interval)?;
             }
             self.path.pop();
@@ -336,50 +382,6 @@ impl<'a> Expansion<'a> {
         *nodes = expanded;
         Ok(())
     }
-}
-
-fn expand_nodes(nodes: &mut [Value], lib: &Library, base: &Path, delay: f64) -> Result<()> {
-    motion::stagger(nodes, delay)?;
-    for (i, item) in nodes.iter_mut().enumerate() {
-        let node = item
-            .as_object_mut()
-            .with_context(|| format!("node {i} must be an object"))?;
-        assets::resolve(node, &lib.assets, base, false)?;
-        if let Some(name) = node.remove("motion") {
-            let key = name.as_str().context("motion must be a name")?;
-            lookup(&lib.motions, key, "motion")?.apply(node)?;
-        }
-        for key in ["enter", "exit"] {
-            if let Some(spec) = node.get_mut(key).filter(|v| v.is_string()) {
-                *spec = serde_json::to_value(transition(spec.take(), lib)?)?;
-            }
-        }
-        if let Some(mask) = node.get_mut("mask").filter(|m| !m.is_null()) {
-            expand_nodes(std::slice::from_mut(mask), lib, base, 0.).context("mask")?;
-        }
-        let stagger = node.remove("stagger");
-        if stagger.is_some() {
-            ensure!(
-                node.get("kind").and_then(Value::as_str) == Some("group")
-                    && node.contains_key("children"),
-                "stagger requires a group with children"
-            );
-        }
-        if let Some(children) = node.get_mut("children") {
-            let delay = stagger
-                .map(serde_json::from_value)
-                .transpose()?
-                .unwrap_or(0.);
-            expand_nodes(
-                children.as_array_mut().context("expected children array")?,
-                lib,
-                base,
-                delay,
-            )
-            .with_context(|| format!("children of node {i}"))?;
-        }
-    }
-    Ok(())
 }
 
 fn audio(
@@ -409,11 +411,10 @@ fn audio(
 }
 
 impl Entry {
-    fn expand(self, lib: &Library, globals: &Params) -> Result<Shot> {
-        let mut fields = if let Some(name) = self.template {
-            lookup(&lib.templates, &name, "template")?.clone()
-        } else {
-            Map::new()
+    fn expand(self, lib: &Library) -> Result<Shot> {
+        let mut fields = match self.template {
+            Some(name) => lookup(&lib.templates, &name, "template")?.clone(),
+            None => Map::new(),
         };
         for (name, value) in [
             ("duration", self.duration),
@@ -427,7 +428,7 @@ impl Entry {
                 fields.insert(name.into(), value);
             }
         }
-        let mut scope = globals.clone();
+        let mut scope = lib.tokens.clone();
         scope.extend(self.params);
         let mut raw = Value::Object(fields);
         substitute(&mut raw, &scope)?;
@@ -457,8 +458,77 @@ fn load_library(source: Option<Source>, base: &Path) -> Result<Library> {
     Ok(lib)
 }
 
+fn take<T: serde::de::DeserializeOwned>(map: &mut Object, key: &str) -> Result<Option<T>> {
+    Ok(map.remove(key).map(serde_json::from_value).transpose()?)
+}
+fn read_local<T: serde::de::DeserializeOwned>(base: &Path, name: &str) -> Result<T> {
+    let mut file = base.join(name);
+    if file.extension().is_none() {
+        file.set_extension("json");
+    }
+    ensure!(
+        file.extension().is_some_and(|e| e == "json"),
+        "expected a JSON file"
+    );
+    let path = file.canonicalize()?;
+    ensure!(
+        path.starts_with(base.join(".").canonicalize()?) && path.is_file(),
+        "expected a local project file"
+    );
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+#[derive(Debug)]
+pub(crate) struct Plan {
+    lib: Library,
+    bodies: Vec<Arc<[u8]>>,
+    files: Mutex<BTreeMap<String, Component>>,
+}
+
+impl Plan {
+    pub fn load(&self, i: usize, base: &Path) -> Result<Vec<Node>> {
+        Ok(serde_json::from_value(self.expanded(i, base)?)?)
+    }
+    pub(crate) fn expanded(&self, i: usize, base: &Path) -> Result<Value> {
+        let entry: Entry = serde_json::from_slice(&self.bodies[i])?;
+        let shot = entry.expand(&self.lib)?;
+        // The cache key, validation and drawing must all see the same components.
+        let mut files = self
+            .files
+            .lock()
+            .map_err(|_| anyhow::anyhow!("component cache poisoned"))?;
+        Expansion::new(base, &self.lib, &mut files).children(i, shot)
+    }
+}
+impl Expansion<'_> {
+    fn children(mut self, i: usize, shot: Shot) -> Result<Value> {
+        let mut nodes = shot.nodes;
+        self.expand(&mut nodes, "nodes", &format!("{i}."), 0)
+            .with_context(|| format!("sequence[{i}].{}", self.path.join(".")))?;
+        motion::stagger(&mut nodes, shot.stagger)?;
+        if let Some(color) = shot.background {
+            nodes.insert(0, json!({"kind":"rectangle","fill":color}));
+        }
+        let mut result = Value::Array(nodes);
+        self.lib.inline(&mut result)?;
+        Ok(result)
+    }
+}
+
 impl Project {
     pub fn compile(self, base: &Path) -> Result<Compiled> {
+        self.build(base, false)
+    }
+
+    /// Deferred plans hold timing and audio in the root. Use compile for full Core JSON.
+    pub fn build(self, base: &Path, defer: bool) -> Result<Compiled> {
+        self.assemble(base, defer, false)
+    }
+
+    pub fn at(self, base: &Path, t: f64) -> Result<Value> {
+        self.assemble(base, true, true)?.at(t)
+    }
+    fn assemble(self, base: &Path, defer: bool, timing: bool) -> Result<Compiled> {
         ensure!(!self.sequence.is_empty(), "empty sequence");
         let mut lib = load_library(self.library, base)?;
         let mut catalog = self.assets;
@@ -469,89 +539,123 @@ impl Project {
                 .validate()
                 .with_context(|| format!("motion {name}"))?;
         }
-        let mut globals = std::mem::take(&mut lib.tokens);
-        globals.extend(self.params);
-        let mut out = Map::new();
-        for (key, val) in [
-            ("width", json!(self.width)),
-            ("height", json!(self.height)),
-            ("fps", json!(self.fps)),
-            ("focal_distance", json!(self.focal_distance)),
-            ("background", json!(self.background)),
-        ] {
-            if !val.is_null() {
-                out.insert(key.into(), val);
-            }
-        }
-        let mut root = Value::Object(out);
-        substitute(&mut root, &globals)?;
-        let mut expansion = Expansion::new(base, &lib, &globals);
+        lib.tokens.extend(self.params);
+        let mut root = json!({"width":self.width,"height":self.height,"fps":self.fps,
+            "focal_distance":self.focal_distance,"background":self.background});
+        root.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        substitute(&mut root, &lib.tokens)?;
+        lib.inline(&mut root)?;
+        let mut files = BTreeMap::new();
         let mut groups = Vec::new();
         let mut timeline = Vec::new();
         let mut tracks = self.audio;
         let global_tracks = tracks.len();
+        let mut bodies = vec![];
         let (mut end, mut error) = (0.0_f64, 0.0_f64);
         let mut previous = 0.;
-        for (i, entry) in self.sequence.into_iter().enumerate() {
-            let name = entry.template.clone();
-            let mut shot = entry
-                .expand(&lib, &globals)
-                .with_context(|| format!("sequence[{i}]"))?;
-            let mut group = json!({"kind":"group","duration":shot.duration});
-            let mut overlap = 0.;
-            if let Some(spec) = shot.transition {
-                let tr = transition(spec, &lib)?;
-                ensure!(i > 0, "first shot cannot overlap a previous shot");
-                tr.validate(Some(f64::min(previous, shot.duration)))
-                    .with_context(|| {
-                        format!("sequence[{i}] transition exceeds available overlap")
-                    })?;
-                overlap = tr.duration;
-                group["enter"] = serde_json::to_value(tr)?;
-            }
-            // Carry fractional error across cuts without quantizing individual shots.
-            let mut advance = |delta: f64| {
-                let step = delta - error;
-                let next = end + step;
-                error = (next - end) - step;
-                end = next;
-                next
+        let mut chapters = BTreeMap::new();
+        let prepare = |mut entry: Entry| -> Result<_> {
+            let body: Arc<[u8]> = if defer && !timing {
+                serde_json::to_vec(&entry)?.into()
+            } else {
+                Arc::default()
             };
-            let start = advance(-overlap).max(0.);
-            previous = shot.duration - overlap;
-            advance(shot.duration);
-            expansion
-                .expand(&mut shot.nodes, "nodes", &format!("{i}."), 0)
-                .with_context(|| format!("sequence[{i}].{}", expansion.path.join(".")))?;
-            expand_nodes(&mut shot.nodes, &lib, base, shot.stagger)
-                .with_context(|| format!("sequence[{i}]"))?;
-            if let Some(color) = shot.background {
-                shot.nodes
-                    .insert(0, json!({"kind":"rectangle","fill":color}));
+            if defer {
+                entry.nodes = Some(vec![]);
             }
-            audio(&mut shot.audio, &lib, base, start, shot.duration)
-                .with_context(|| format!("sequence[{i}].audio"))?;
-            tracks.extend(shot.audio);
-            group["start"] = json!(start);
-            group["children"] = Value::Array(shot.nodes);
-            groups.push(group);
-            timeline
-                .push(json!({"index":i,"template":name,"start":start,"end":end,"overlap":overlap}));
+            Ok((entry, body))
+        };
+        for part in self.sequence {
+            let (source, entries) = match part {
+                Part::Shot(entry) => (None, vec![prepare(*entry)?]),
+                Part::Include { include } => {
+                    if !chapters.contains_key(&include) {
+                        let chapter: Chapter = read_local(base, &include)
+                            .with_context(|| format!("chapter {include}"))?;
+                        ensure!(!chapter.sequence.is_empty(), "empty chapter {include}");
+                        let entries = chapter
+                            .sequence
+                            .into_iter()
+                            .map(prepare)
+                            .collect::<Result<Vec<_>>>()?;
+                        chapters.insert(include.clone(), entries);
+                    }
+                    let entries = chapters[&include].clone();
+                    (Some(include), entries)
+                }
+            };
+            for (local, (entry, body)) in entries.into_iter().enumerate() {
+                let i = groups.len();
+                if defer && !timing {
+                    bodies.push(body);
+                }
+                let name = entry.template.clone();
+                let mut shot = entry
+                    .expand(&lib)
+                    .with_context(|| format!("sequence[{i}]"))?;
+                let mut group = json!({"kind":"group","duration":shot.duration});
+                let mut overlap = 0.;
+                if let Some(spec) = shot.transition.take() {
+                    let tr = transition(spec, &lib)?;
+                    ensure!(i > 0, "first shot cannot overlap a previous shot");
+                    tr.validate(Some(f64::min(previous, shot.duration)))
+                        .with_context(|| {
+                            format!("sequence[{i}] transition exceeds available overlap")
+                        })?;
+                    overlap = tr.duration;
+                    group["enter"] = serde_json::to_value(tr)?;
+                }
+                // Carry fractional error across cuts without quantizing individual shots.
+                let mut advance = |delta: f64| {
+                    let step = delta - error;
+                    let next = end + step;
+                    error = (next - end) - step;
+                    end = next;
+                    next
+                };
+                let start = advance(-overlap).max(0.);
+                previous = shot.duration - overlap;
+                advance(shot.duration);
+                audio(&mut shot.audio, &lib, base, start, shot.duration)
+                    .with_context(|| format!("sequence[{i}].audio"))?;
+                tracks.append(&mut shot.audio);
+                if !defer {
+                    group["children"] = Expansion::new(base, &lib, &mut files).children(i, shot)?;
+                }
+                group["start"] = json!(start);
+
+                groups.push(group);
+                let mut row =
+                    json!({"index":i,"template":name,"start":start,"end":end,"overlap":overlap});
+                if let Some(file) = &source {
+                    row["source"] = json!(file);
+                    row["local_index"] = json!(local);
+                }
+                timeline.push(row);
+            }
         }
         for track in &mut tracks[..global_tracks] {
-            substitute(track, &globals)?;
+            substitute(track, &lib.tokens)?;
         }
         audio(&mut tracks[..global_tracks], &lib, base, 0., end)?;
         root["duration"] = json!(end);
         root["nodes"] = Value::Array(groups);
         root["audio"] = Value::Array(tracks);
-        lib.inline(&mut root)?;
-        finish(root, timeline, lib.assets, base)
+        if !defer || timing {
+            return finish(root, timeline, lib.assets, base);
+        }
+        let mut compiled = finish(root, timeline, Catalog::new(), base)?;
+        compiled.scene.plan = Some(Plan {
+            lib,
+            bodies,
+            files: Mutex::default(),
+        });
+        Ok(compiled)
     }
 }
 
 fn finish(json: Value, timeline: Vec<Value>, assets: Catalog, base: &Path) -> Result<Compiled> {
-    let scene: Scene = serde_json::from_value(json.clone()).context("parse compiled scene")?;
+    let scene: Scene = Scene::deserialize(&json).context("parse compiled scene")?;
     scene.validate(base)?;
     Ok(Compiled {
         scene,
@@ -573,26 +677,21 @@ pub fn compile(mut document: Value, base: &Path) -> Result<Compiled> {
             return finish(document, Vec::new(), Catalog::new(), base);
         }
         let root = document.as_object_mut().context("expected scene object")?;
-        let mut lib = load_library(
-            root.remove("library")
-                .map(serde_json::from_value)
-                .transpose()?,
-            base,
-        )?;
-        let mut globals = std::mem::take(&mut lib.tokens);
-        if let Some(params) = root.remove("params") {
-            globals.extend(serde_json::from_value::<Params>(params)?);
+        let mut lib = load_library(take(root, "library")?, base)?;
+        if let Some(params) = take::<Params>(root, "params")? {
+            lib.tokens.extend(params);
         }
-        if !globals.is_empty() {
-            substitute(&mut document, &globals)?;
+        if !lib.tokens.is_empty() {
+            substitute(&mut document, &lib.tokens)?;
         }
         if let Some(nodes) = document.get_mut("nodes") {
             let nodes = nodes.as_array_mut().context("nodes must be an array")?;
-            let mut expansion = Expansion::new(base, &lib, &globals);
+            let mut files = BTreeMap::new();
+            let mut expansion = Expansion::new(base, &lib, &mut files);
             expansion
                 .expand(nodes, "nodes", "", 0)
                 .with_context(|| expansion.path.join("."))?;
-            expand_nodes(nodes, &lib, base, 0.)?;
+            motion::stagger(nodes, 0.)?;
         }
         if let Some(tracks) = document.get_mut("audio") {
             for item in tracks.as_array_mut().context("audio must be an array")? {
@@ -629,11 +728,11 @@ pub fn scene_schema() -> Result<Value> {
     let defs = schema["$defs"]
         .as_object_mut()
         .context("scene definitions")?;
-    for (name, def) in project["$defs"]
+    let extra = project["$defs"]
         .as_object_mut()
-        .context("project definitions")?
-    {
-        if name != "Entry" {
+        .context("project definitions")?;
+    for (name, def) in extra {
+        if !matches!(name.as_str(), "Entry" | "Part") {
             defs.entry(name.clone()).or_insert_with(|| def.take());
         }
     }
@@ -642,7 +741,9 @@ pub fn scene_schema() -> Result<Value> {
     node["oneOf"] =
         json!([{"required":["kind"]},{"required":["use"],"not":{"required":["children"]}}]);
     for rule in node["allOf"].as_array_mut().context("node rules")? {
-        rule["if"]["required"] = json!(["kind"]);
+        if rule["if"]["properties"].get("kind").is_some() {
+            rule["if"]["required"] = json!(["kind"]);
+        }
         if rule["then"]["required"] == json!(["src"]) {
             rule["then"] = json!({"oneOf":[{"required":["src"],"properties":{"src":{"type":"string","minLength":1}}},{"required":["asset"]}]});
         }

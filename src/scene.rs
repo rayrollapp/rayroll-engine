@@ -45,6 +45,8 @@ pub struct Scene {
     pub progress: bool,
     #[serde(skip)]
     pub(crate) segment: bool,
+    #[serde(skip)]
+    pub(crate) plan: Option<crate::director::Plan>,
 }
 
 fn default_width() -> u32 {
@@ -604,6 +606,14 @@ impl Scene {
         self.window.clone().unwrap_or_else(|| 0..self.frames())
     }
 
+    pub(crate) fn shots(&self) -> std::ops::Range<usize> {
+        let Some(r) = &self.window else {
+            return 0..self.nodes.len();
+        };
+        let at = |i| self.active(self.clock(f64::from(i) / f64::from(self.fps)));
+        at(r.start).start..at(r.end - 1).end
+    }
+
     pub(crate) fn report(&self, i: u32) {
         if self.progress {
             let range = self.output_frames();
@@ -637,6 +647,25 @@ impl Scene {
         self.inspect(base, true)
     }
 
+    pub(crate) fn shot(&self, i: usize, base: &Path, frames: bool) -> Result<Node> {
+        let mut root = self.nodes[i].clone();
+        root.children = self
+            .plan
+            .as_ref()
+            .unwrap()
+            .load(i, base)
+            .with_context(|| format!("sequence[{i}]"))?;
+        self.validate_nodes(base, frames, std::slice::from_ref(&root))
+            .with_context(|| format!("sequence[{i}]"))?;
+        Ok(root)
+    }
+    pub(crate) fn active(&self, t: Sample) -> std::ops::Range<usize> {
+        let end = self.nodes.partition_point(|n| t.reached(n.start));
+        let first =
+            self.nodes[..end].partition_point(|n| n.local_sample(t, self.duration).is_none());
+        first..end
+    }
+
     fn inspect(&self, base: &Path, frames: bool) -> Result<()> {
         ensure!(
             [self.width, self.height]
@@ -667,18 +696,27 @@ impl Scene {
                     .with_context(|| format!("background: frame {frame}"))?;
             }
         }
+        for (i, audio) in self.audio.iter().enumerate() {
+            validate_audio(audio, base, self.duration).with_context(|| format!("audio[{i}]"))?;
+        }
+        if self.plan.is_some() {
+            for i in self.shots() {
+                self.shot(i, base, frames)?;
+            }
+            return Ok(());
+        }
+        self.validate_nodes(base, frames, &self.nodes)
+    }
+    pub(crate) fn validate_nodes(&self, base: &Path, frames: bool, nodes: &[Node]) -> Result<()> {
         let mut pass = Pass {
             ids: HashSet::new(),
             chain: Vec::new(),
             frames,
         };
         let size = (self.width as f32, self.height as f32);
-        for (i, node) in self.nodes.iter().enumerate() {
+        for (i, node) in nodes.iter().enumerate() {
             node.validate(self, base, self.clock(0.), size, &mut pass)
                 .with_context(|| format!("nodes[{i}]"))?;
-        }
-        for (i, audio) in self.audio.iter().enumerate() {
-            validate_audio(audio, base, self.duration).with_context(|| format!("audio[{i}]"))?;
         }
         Ok(())
     }
