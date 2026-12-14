@@ -5,6 +5,7 @@ mod media;
 #[cfg(target_os = "macos")]
 mod metal;
 pub mod paths;
+pub mod physics;
 mod render;
 pub mod scene;
 pub mod svg;

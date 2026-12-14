@@ -386,7 +386,7 @@ type Property = (
 );
 // Beyond 2^24, adjacent pixel coordinates are indistinguishable in Skia's f32 geometry.
 pub(crate) const MAX_COORDINATE: f32 = (1 << 24) as f32;
-const SIGNED: RangeInclusive<f32> = -MAX_COORDINATE..=MAX_COORDINATE;
+pub(crate) const SIGNED: RangeInclusive<f32> = -MAX_COORDINATE..=MAX_COORDINATE;
 const NONNEGATIVE: RangeInclusive<f32> = 0.0..=MAX_COORDINATE;
 pub(crate) const UNBOUNDED: &RangeInclusive<f32> = &(f32::MIN..=f32::MAX);
 /// An animated number: its SVG target or "", its name, the range of a constant and the value.
