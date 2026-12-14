@@ -131,8 +131,10 @@ impl<'a> Drawing<'a> {
             .map(|(i, mut node)| {
                 let content = match node.kind {
                     Kind::Group => {
-                        let independent =
-                            prune && !node.tilted() && node.layout == crate::scene::Layout::Free;
+                        let independent = prune
+                            && node.camera.is_none()
+                            && !node.tilted()
+                            && node.layout == crate::scene::Layout::Free;
                         Content::Group(self.prepare(
                             std::mem::take(&mut node.children),
                             images,
@@ -259,6 +261,7 @@ impl<'a> Drawing<'a> {
             (s.width as f32, s.height as f32),
             clock,
             s.duration,
+            s.camera.as_ref(),
         )
     }
 }
@@ -271,7 +274,8 @@ pub(crate) fn check_geometry(
     frames: impl Iterator<Item = u32>,
 ) -> Result<()> {
     let mut drawing = Drawing::empty(scene, base, true);
-    drawing.layers = drawing.prepare(nodes.to_vec(), &mut HashMap::new(), true)?;
+    drawing.layers =
+        drawing.prepare(nodes.to_vec(), &mut HashMap::new(), scene.camera.is_none())?;
     let mut surface = sk::surfaces::null((scene.width as i32, scene.height as i32))
         .context("geometry check surface")?;
     for i in frames {
@@ -391,11 +395,12 @@ impl Frame<'_> {
         size: (f32, f32),
         time: Sample,
         duration: f64,
+        camera: Option<&crate::scene::Camera>,
     ) -> Result<()> {
         let available = inner_size(size, parent.map_or(0., |p| p.padding));
         let mut guides = HashMap::new();
         let mut active = Vec::new();
-        let mut measure_targets = false;
+        let mut measure_targets = camera.is_some();
         let mut items = Vec::new();
         for (i, layer) in layers.iter_mut().enumerate() {
             let Some((t, d)) = layer.node.local_sample(time, duration) else {
@@ -486,7 +491,7 @@ impl Frame<'_> {
                 }
                 let n = &layer.node;
                 if let Some(id) = n.local_id()
-                    && layer.watched
+                    && (layer.watched || camera.is_some_and(|c| c.follow == id))
                     && n.scale.sample(*t) > 0.
                 {
                     let m = self.matrix(layer, r, *t, *follow)?;
@@ -521,6 +526,15 @@ impl Frame<'_> {
                     views.insert(id.to_owned(), (bbox, anchor));
                 }
             }
+        }
+        let _guard = camera.map(|_| sk::canvas::AutoCanvasRestore::guard(self.canvas, true));
+        if let Some(c) = camera
+            && let Some((r, _)) = views.get(&c.follow)
+        {
+            self.canvas
+                .translate((size.0 * 0.5, size.1 * 0.5))
+                .scale((c.zoom, c.zoom))
+                .translate((-r.center_x(), -r.center_y()));
         }
         for (i, t, d, rect, follow) in active {
             let layer = &mut layers[i];
@@ -703,10 +717,10 @@ impl Frame<'_> {
         let (w, h) = (rect.width(), rect.height());
         if self.checking {
             if let Content::Group(children) = &mut layer.content {
-                self.draw(children, Some(n), (w, h), t, d)?;
+                self.draw(children, Some(n), (w, h), t, d, n.camera.as_ref())?;
             }
             if !layer.mask.is_empty() {
-                self.draw(&mut layer.mask, None, (w, h), t, d)?;
+                self.draw(&mut layer.mask, None, (w, h), t, d, None)?;
             }
             return Ok(());
         }
@@ -735,7 +749,9 @@ impl Frame<'_> {
             c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&p));
         }
         match &mut layer.content {
-            Content::Group(children) => self.draw(children, Some(n), (w, h), t, d)?,
+            Content::Group(children) => {
+                self.draw(children, Some(n), (w, h), t, d, n.camera.as_ref())?
+            }
             Content::Shape(path) => {
                 let sampled = path.as_ref().map(|path| path.sample(t)).transpose()?;
                 shape(c, n, sampled.as_ref(), bounds, t, layer.texture.as_ref())?;
@@ -766,7 +782,7 @@ impl Frame<'_> {
             let mut alpha = Paint::default();
             alpha.set_blend_mode(sk::BlendMode::DstIn);
             c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&alpha));
-            self.draw(&mut layer.mask, None, (w, h), t, d)?;
+            self.draw(&mut layer.mask, None, (w, h), t, d, None)?;
             c.restore();
         }
         Ok(())

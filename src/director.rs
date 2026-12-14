@@ -83,6 +83,8 @@ pub struct Entry {
     /// Overrides a template's duration, in seconds.
     pub duration: Option<Value>,
     pub background: Option<Value>,
+    /// Center the shot on a named node, leaving the shot background fixed.
+    pub camera: Option<Value>,
     pub transition: Option<Value>,
     pub stagger: Option<Value>,
     /// Core nodes may also reference an asset, motion, or group stagger.
@@ -95,6 +97,7 @@ pub struct Entry {
 struct Shot {
     duration: f64,
     background: Option<Value>,
+    camera: Option<Value>,
     transition: Option<Value>,
     #[serde(default)]
     stagger: f64,
@@ -420,6 +423,7 @@ impl Entry {
             ("duration", self.duration),
             ("background", self.background),
             ("stagger", self.stagger),
+            ("camera", self.camera),
             ("transition", self.transition),
             ("nodes", self.nodes.map(Value::Array)),
             ("audio", self.audio.map(Value::Array)),
@@ -506,6 +510,9 @@ impl Expansion<'_> {
         self.expand(&mut nodes, "nodes", &format!("{i}."), 0)
             .with_context(|| format!("sequence[{i}].{}", self.path.join(".")))?;
         motion::stagger(&mut nodes, shot.stagger)?;
+        if let Some(camera) = shot.camera {
+            nodes = vec![json!({"kind":"group","camera":camera,"children":nodes})];
+        }
         if let Some(color) = shot.background {
             nodes.insert(0, json!({"kind":"rectangle","fill":color}));
         }

@@ -37,6 +37,7 @@ pub struct Scene {
     pub background: ColorTrack,
     #[serde(default)]
     pub nodes: Vec<Node>,
+    pub camera: Option<Camera>,
     #[serde(default)]
     pub audio: Vec<Audio>,
     #[serde(skip)]
@@ -110,6 +111,8 @@ pub struct Node {
     pub blend: Blend,
     #[serde(default)]
     pub children: Vec<Node>,
+    /// Group camera tracking a direct child.
+    pub camera: Option<Camera>,
     #[serde(default)]
     #[schemars(range(min = 0))]
     /// Seconds from the parent start. The end is exclusive.
@@ -735,7 +738,7 @@ impl Scene {
         self.validate_nodes(base, frames, &self.nodes)
     }
     pub(crate) fn validate_nodes(&self, base: &Path, frames: bool, nodes: &[Node]) -> Result<()> {
-        check_links(nodes)?;
+        check_links(nodes, self.camera.as_ref())?;
         let mut pass = Pass {
             ids: HashSet::new(),
             chain: Vec::new(),
@@ -746,7 +749,7 @@ impl Scene {
             node.validate(self, base, self.clock(0.), size, &mut pass)
                 .with_context(|| format!("nodes[{i}]"))?;
         }
-        if frames && (nodes.iter().any(Node::needs_geometry_pass)) {
+        if frames && (self.camera.is_some() || nodes.iter().any(Node::needs_geometry_pass)) {
             // A deferred shot must only visit its own interval, including overlaps.
             let root = self.plan.as_ref().map(|_| &nodes[0]);
             let chain = root.as_slice();
@@ -756,8 +759,28 @@ impl Scene {
     }
 }
 
-fn check_links(nodes: &[Node]) -> Result<()> {
-    if nodes.iter().any(Node::overlay) {
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Camera {
+    /// Center this direct child's transformed bounds in the viewport.
+    pub follow: String,
+    #[serde(default = "unit_zoom")]
+    #[schemars(extend("exclusiveMinimum"=0))]
+    pub zoom: f32,
+}
+fn unit_zoom() -> f32 {
+    1.
+}
+
+fn check_links(nodes: &[Node], camera: Option<&Camera>) -> Result<()> {
+    if let Some(c) = camera {
+        ensure!(
+            c.zoom > 0. && c.zoom <= MAX_COORDINATE,
+            "invalid camera zoom"
+        );
+        not_blank(&c.follow, "camera.follow")?;
+    }
+    if camera.is_some() || nodes.iter().any(Node::overlay) {
         let mut ids = std::collections::HashMap::new();
         for n in nodes {
             if let Some(id) = n.local_id() {
@@ -766,7 +789,11 @@ fn check_links(nodes: &[Node]) -> Result<()> {
                     .or_insert(!n.overlay());
             }
         }
-        for target in nodes.iter().flat_map(Node::references) {
+        for target in nodes
+            .iter()
+            .flat_map(Node::references)
+            .chain(camera.map(|c| &c.follow))
+        {
             ensure!(
                 ids.get(target.as_str()) == Some(&true),
                 "spatial target {target:?} must be a unique independent sibling"
@@ -835,6 +862,7 @@ impl Node {
     pub(crate) fn needs_geometry_pass(&self) -> bool {
         self.guide().is_some()
             || self.overlay()
+            || self.camera.is_some()
             || self.tilted()
             || matches!(self.z, Value::Keyframes(_))
             || self.curve.as_ref().is_some_and(|c| c.rope.is_some())
@@ -1110,6 +1138,10 @@ impl Node {
             !self.overlay() || self.guide().is_none(),
             "spatial overlays cannot use follow or curve.guide"
         );
+        ensure!(
+            self.kind == Kind::Group || self.camera.is_none(),
+            "camera requires a group"
+        );
         self.check_dynamic(clock)?;
         if let Some(b) = &self.ballistic {
             b.validate(clock)?;
@@ -1287,7 +1319,7 @@ impl Node {
             mask.validate(scene, base, clock, fixed, pass)
                 .context("mask")?;
         }
-        check_links(&self.children)?;
+        check_links(&self.children, self.camera.as_ref())?;
         let child_size = inner_size(fixed, self.padding);
         for (i, child) in self.children.iter().enumerate() {
             child
