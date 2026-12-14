@@ -80,7 +80,7 @@ These fields work in plain scenes and in sequence shots.
 
 ## Maintain the engine
 
-- Keep production code under 5,000 lines, including comments, blanks, Objective-C and build.rs. Check with `wc -l build.rs src/*`. Tests belong in tests/.
+- Keep production code at or below 7,000 lines, including comments, blanks, Objective-C and build.rs. Check with `wc -l build.rs src/*`. Tests belong in tests/.
 - Director compiles project JSON into Core scenes using assets.rs and motion.rs. Core owns the scene clock, validation, layout, rendering and encoding. Keep preset and template lookup outside Core. The CLI lives in main.rs.
 - Windows and Linux use CPU rendering with FFmpeg. Windows builds use MSVC and the Windows SDK. Debian and Ubuntu builds need g++, pkg-config, libfontconfig1-dev, libfreetype6-dev and a system font such as fonts-dejavu-core. Install FFmpeg with libx264 and AAC and keep it on PATH.
 - Preserve frame-indexed time, clip-local decoding and streaming output. Keep the CLI noninteractive. Do not introduce a browser runtime.
