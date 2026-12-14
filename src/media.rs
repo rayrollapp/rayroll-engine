@@ -3,7 +3,7 @@ use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 
@@ -46,7 +46,6 @@ pub fn validate_audio(audio: &Audio, base: &Path, total: f64) -> Result<()> {
 }
 
 pub struct Encoder {
-    input: Option<ChildStdin>,
     process: MediaProcess,
     temporary: TemporaryOutput,
     output: PathBuf,
@@ -65,14 +64,7 @@ impl Encoder {
         );
         let mut command = ffmpeg();
         command
-            .args([
-                "-y",
-                "-f",
-                "rawvideo",
-                "-pixel_format",
-                "rgba",
-                "-video_size",
-            ])
+            .args(["-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
             .arg(format!("{width}x{height}"))
             .arg("-framerate")
             .arg(fps.to_string())
@@ -89,15 +81,8 @@ impl Encoder {
             .stdin(Stdio::piped())
             .stdout(Stdio::null());
 
-        let mut process = MediaProcess::spawn(&mut command, "encode video")?;
-        let input = process
-            .child
-            .stdin
-            .take()
-            .context("FFmpeg input pipe is missing")?;
         Ok(Self {
-            input: Some(input),
-            process,
+            process: MediaProcess::spawn(&mut command, "encode video")?,
             temporary,
             output: output.to_owned(),
             frame_bytes,
@@ -117,9 +102,14 @@ impl Encoder {
             self.written < self.frames,
             "all video frames have already been written"
         );
-        let input = self.input.as_mut().context("FFmpeg input pipe is closed")?;
+        let input = self
+            .process
+            .child
+            .stdin
+            .as_mut()
+            .context("FFmpeg input pipe is closed")?;
         if let Err(error) = input.write_all(rgba) {
-            drop(self.input.take());
+            drop(self.process.child.stdin.take());
             self.process.check()?;
             return Err(error).context("write RGBA frame to FFmpeg");
         }
@@ -134,7 +124,7 @@ impl Encoder {
             self.frames,
             self.written
         );
-        drop(self.input.take());
+        drop(self.process.child.stdin.take());
         self.process.check()?;
         self.temporary.publish(&self.output)
     }
