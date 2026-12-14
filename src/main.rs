@@ -12,7 +12,7 @@ use velora::{
     frame_png_backend, render_mp4_backend,
 };
 
-const USAGE: &str = "velora schema [project|library] | compile SCENE | inspect SCENE [--at SECONDS] | check SCENE | frame SCENE INDEX OUTPUT.png | render SCENE OUTPUT.mp4";
+const USAGE: &str = "velora schema [project|library] | compile SCENE | inspect SCENE [--at SECONDS] | check SCENE | frame SCENE INDEX OUTPUT.png | render SCENE OUTPUT.mp4 [--from SECONDS] [--to SECONDS] [--progress]";
 
 fn main() -> ExitCode {
     let mut out = io::BufWriter::new(io::stdout().lock());
@@ -40,6 +40,7 @@ fn run(out: &mut impl Write) -> Result<Value> {
         .collect::<Result<Vec<_>>>()?;
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let mut at = None;
+    let (mut from, mut to, mut progress) = (None, None, false);
     let (input, output, index) = match words.as_slice() {
         ["schema", "project"] => return Ok(json!(schemars::schema_for!(Project))),
         ["schema", "library"] => return Ok(json!(schemars::schema_for!(Library))),
@@ -54,7 +55,21 @@ fn run(out: &mut impl Write) -> Result<Value> {
             at = Some(time.parse()?);
             (*input, None, None)
         }
-        ["render", input, output] => (*input, Some(*output), None),
+        ["render", input, output, flags @ ..] => {
+            let mut flags = flags.iter();
+            while let Some(&key) = flags.next() {
+                match key {
+                    "--progress" => progress = true,
+                    "--from" | "--to" => {
+                        let slot = if key == "--from" { &mut from } else { &mut to };
+                        ensure!(slot.is_none(), "duplicate {key}");
+                        *slot = Some(flags.next().context(USAGE)?.parse::<f64>()?);
+                    }
+                    _ => bail!(USAGE),
+                }
+            }
+            (*input, Some(*output), None)
+        }
         ["frame", input, index, output] => {
             let index = index
                 .parse::<u32>()
@@ -103,6 +118,10 @@ fn run(out: &mut impl Write) -> Result<Value> {
     let scene = &mut compiled.scene;
     compiled.json = Value::Null;
     compiled.timeline.clear();
+    scene.progress = progress;
+    if from.is_some() || to.is_some() {
+        scene.select(from.unwrap_or(0.), to.unwrap_or(scene.duration))?;
+    }
     let mut backend = None;
     let (width, height, fps, frames) = (
         scene.width,
@@ -123,6 +142,12 @@ fn run(out: &mut impl Write) -> Result<Value> {
             "output already exists: {output}"
         );
         if let Some(i) = index {
+            if i < scene.frames() {
+                scene.select(
+                    f64::from(i) / f64::from(fps),
+                    (f64::from(i + 1) / f64::from(fps)).min(scene.duration),
+                )?;
+            }
             let (png, used) = frame_png_backend(scene, base, i)?;
             backend = Some(used);
             fs::File::create_new(path)?.write_all(&png)?;
