@@ -193,7 +193,7 @@ fn prepare<'a>(
                 Kind::Text => Content::Text(None),
                 Kind::Path => Content::Shape(Some(
                     Geometry::new(
-                        crate::paths::parse(node.path.as_deref().unwrap_or_default())
+                        node.local_path()
                             .with_context(|| format!("path node {i}"))?,
                         node.morph.as_ref(),
                         node.reveal.as_ref(),

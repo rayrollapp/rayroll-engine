@@ -315,3 +315,38 @@ impl Geometry {
         Ok(path)
     }
 }
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Boolean {
+    pub op: Operation,
+    /// Second SVG path in the same local coordinates.
+    pub path: String,
+}
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    Union,
+    Intersect,
+    Difference,
+}
+
+impl crate::scene::Node {
+    pub(crate) fn local_path(&self) -> Result<Path> {
+        let path = parse(self.path.as_deref().context("missing path")?)?;
+        let Some(b) = &self.boolean else {
+            return Ok(path);
+        };
+        use skia_safe::PathOp;
+        let op = match b.op {
+            Operation::Union => PathOp::Union,
+            Operation::Intersect => PathOp::Intersect,
+            Operation::Difference => PathOp::Difference,
+        };
+        let result = path
+            .op(&parse(&b.path)?, op)
+            .context("path boolean failed")?;
+        check_bounds(&result)?;
+        Ok(result)
+    }
+}

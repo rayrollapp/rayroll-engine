@@ -175,6 +175,8 @@ pub struct Node {
     pub trim: f64,
     #[schemars(extend("pattern" = NO_NUL_PATTERN))]
     pub path: Option<String>,
+    /// Combine two static paths before reveal and guide measurement.
+    pub boolean: Option<crate::paths::Boolean>,
     /// The anchor follows this route relative to the layout origin. Unsized paths use their own bounds.
     pub motion_path: Option<crate::paths::MotionPath>,
     pub morph: Option<crate::paths::Morph>,
@@ -938,6 +940,10 @@ impl Node {
             self.kind == Kind::Path || (self.morph.is_none() && self.reveal.is_none()),
             "morph and reveal require a path node"
         );
+        ensure!(
+            self.boolean.is_none() || (self.kind == Kind::Path && self.morph.is_none()),
+            "boolean requires a static path without morph"
+        );
         crate::paths::validate(
             duration,
             self.motion_path.as_ref(),
@@ -975,10 +981,7 @@ impl Node {
             && self.motion_path.is_some()
             && (self.width.is_none() || self.height.is_none())
         {
-            Some(
-                crate::paths::parse(self.path.as_deref().context("missing path")?)?
-                    .compute_tight_bounds(),
-            )
+            Some(self.local_path()?.compute_tight_bounds())
         } else {
             None
         };
