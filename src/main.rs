@@ -12,7 +12,7 @@ use velora::{
     frame_png_backend, render_mp4_backend,
 };
 
-const USAGE: &str = "velora schema [project|library] | compile SCENE | inspect SCENE [--at SECONDS] | check SCENE | frame SCENE INDEX OUTPUT.png | render SCENE OUTPUT.mp4 [--from SECONDS] [--to SECONDS] [--progress]";
+const USAGE: &str = "velora schema [project|library] | compile SCENE | inspect SCENE [--at SECONDS] | check SCENE | frame SCENE INDEX OUTPUT.png | render SCENE OUTPUT.mp4 [--from SECONDS] [--to SECONDS] [--progress] [--cache DIR]";
 
 fn main() -> ExitCode {
     let mut out = io::BufWriter::new(io::stdout().lock());
@@ -40,6 +40,7 @@ fn run(out: &mut impl Write) -> Result<Value> {
         .collect::<Result<Vec<_>>>()?;
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let mut at = None;
+    let mut cache = None;
     let (mut from, mut to, mut progress) = (None, None, false);
     let (input, output, index) = match words.as_slice() {
         ["schema", "project"] => return Ok(json!(schemars::schema_for!(Project))),
@@ -60,6 +61,10 @@ fn run(out: &mut impl Write) -> Result<Value> {
             while let Some(&key) = flags.next() {
                 match key {
                     "--progress" => progress = true,
+                    "--cache" => {
+                        ensure!(cache.is_none(), "duplicate --cache");
+                        cache = Some(Path::new(flags.next().context(USAGE)?));
+                    }
                     "--from" | "--to" => {
                         let slot = if key == "--from" { &mut from } else { &mut to };
                         ensure!(slot.is_none(), "duplicate {key}");
@@ -116,7 +121,9 @@ fn run(out: &mut impl Write) -> Result<Value> {
         }
     };
     let scene = &mut compiled.scene;
-    compiled.json = Value::Null;
+    if cache.is_none() {
+        compiled.json = Value::Null;
+    }
     compiled.timeline.clear();
     scene.progress = progress;
     if from.is_some() || to.is_some() {
@@ -152,7 +159,10 @@ fn run(out: &mut impl Write) -> Result<Value> {
             backend = Some(used);
             fs::File::create_new(path)?.write_all(&png)?;
         } else {
-            backend = Some(render_mp4_backend(scene, base, path)?);
+            backend = Some(match cache {
+                Some(dir) => velora::core::cached(compiled, base, path, dir)?,
+                None => render_mp4_backend(scene, base, path)?,
+            });
         }
     } else {
         Renderer::new(scene, base)?;
