@@ -122,21 +122,14 @@ impl<'a> Parser<'a> {
             return Ok(v);
         }
         let start = self.0;
-        let mut length = self.token(|c| c.is_ascii_digit() || c == '.').len();
-        if length > 0 {
-            // Scientific notation: e or E, an optional sign, then at least one digit.
-            let rest = self.0.as_bytes();
-            let sign = usize::from(matches!(rest.get(1), Some(b'+' | b'-')));
-            let digits = rest
-                .iter()
-                .skip(1 + sign)
-                .take_while(|b| b.is_ascii_digit());
-            let exponent = 1 + sign + digits.count();
-            if matches!(rest.first(), Some(b'e' | b'E')) && exponent > 1 + sign {
-                self.0 = &self.0[exponent..];
-                length += exponent;
+        if !self.token(|c| c.is_ascii_digit() || c == '.').is_empty() {
+            if let Some(exp) = self.0.strip_prefix(['e', 'E']) {
+                let digits = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+                if digits.starts_with(|c: char| c.is_ascii_digit()) {
+                    self.0 = digits.trim_start_matches(|c: char| c.is_ascii_digit());
+                }
             }
-            let n = start[..length].parse::<f64>()?;
+            let n = start[..start.len() - self.0.len()].parse::<f64>()?;
             ensure!(n.is_finite(), "nonfinite number");
             return Ok(Term::Number(n));
         }
