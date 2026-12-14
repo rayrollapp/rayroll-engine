@@ -17,6 +17,8 @@ type Object = Map<String, Value>;
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Library {
+    /// Named arithmetic functions, e.g. {"wave":{"args":["x","a"],"body":"a*sin(x)"}}.
+    pub functions: BTreeMap<String, crate::expression::Function>,
     pub assets: Catalog,
     pub motions: BTreeMap<String, Preset>,
     pub transitions: BTreeMap<String, Transition>,
@@ -436,22 +438,22 @@ impl Entry {
 }
 
 fn load_library(source: Option<Source>, base: &Path) -> Result<Library> {
-    let lib = match source {
+    let file;
+    let (mut lib, dir) = match source {
         Some(Source::File(path)) => {
-            let file = base.join(path);
-            let mut lib: Library = serde_json::from_slice(
-                &fs::read(&file).with_context(|| format!("read {}", file.display()))?,
-            )
-            .context("parse library")?;
-            assets::prepare(&mut lib.assets, file.parent().unwrap_or(base))?;
-            lib
+            file = base.join(path);
+            let bytes = fs::read(&file).with_context(|| format!("read {}", file.display()))?;
+            let lib = serde_json::from_slice(&bytes).context("parse library")?;
+            (lib, file.parent().unwrap_or(base))
         }
-        Some(Source::Inline(mut lib)) => {
-            assets::prepare(&mut lib.assets, base)?;
-            lib
-        }
-        None => Library::default(),
+        Some(Source::Inline(lib)) => (lib, base),
+        None => return Ok(Library::default()),
     };
+    for (name, f) in &lib.functions {
+        f.validate(name, &lib)
+            .with_context(|| format!("function {name}"))?;
+    }
+    assets::prepare(&mut lib.assets, dir)?;
     Ok(lib)
 }
 
@@ -535,6 +537,7 @@ impl Project {
         root["duration"] = json!(end);
         root["nodes"] = Value::Array(groups);
         root["audio"] = Value::Array(tracks);
+        lib.inline(&mut root)?;
         finish(root, timeline, lib.assets, base)
     }
 }
@@ -590,6 +593,7 @@ pub fn compile(mut document: Value, base: &Path) -> Result<Compiled> {
                 }
             }
         }
+        lib.inline(&mut document)?;
         finish(document, Vec::new(), lib.assets, base)
     }
 }

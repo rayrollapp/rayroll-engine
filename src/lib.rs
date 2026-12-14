@@ -13,6 +13,7 @@ mod validation;
 
 pub mod assets;
 pub mod core;
+pub mod curve;
 pub mod director;
 pub mod motion;
 

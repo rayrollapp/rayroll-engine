@@ -345,6 +345,9 @@ impl Easing {
 // large start time can leave a small local time with a much larger error.
 #[derive(Clone, Copy)]
 pub(crate) struct Sample {
+    pub u: f64,
+    pub guide: crate::curve::Basis,
+    pub side: f64,
     pub seconds: f64,
     tolerance: f64,
     pub duration: f64,
@@ -355,6 +358,9 @@ pub(crate) struct Sample {
 impl Sample {
     pub fn new(seconds: f64) -> Self {
         Self {
+            u: 0.,
+            guide: Default::default(),
+            side: 0.,
             seconds,
             duration: 1.,
             canvas: (1, 1),
