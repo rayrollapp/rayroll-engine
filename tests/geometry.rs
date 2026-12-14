@@ -72,3 +72,38 @@ fn coincident_points_recover_with_one_or_two_pins() {
         assert_eq!(r.frame(1).unwrap(), f);
     }
 }
+
+#[test]
+fn fractional_ticks_track_pins_and_leave_whole_ticks_unchanged() {
+    let base = Path::new(".");
+    for (fps, x) in [(25, 48), (240, 5)] {
+        let mut c = cord("=1200*time+10*u");
+        c["curve"]["rope"]["pin_end"] = json!(true);
+        let s = scene(json!([c]), 64, fps, 0.1);
+        let mut r = Renderer::new(&s, base).unwrap();
+        let f = r.frame(1).unwrap();
+        assert!(lit(f, x, 24) && !lit(f, x - 1, 24) && lit(f, x + 9, 24) && !lit(f, x + 10, 24));
+    }
+    let mut c = cord("=4+30*u+10*sin(time*9)");
+    c["curve"]["samples"] = json!(8);
+    c["curve"]["rope"]["acceleration"] = json!([0, 145]);
+    let mut s = scene(json!([c]), 64, 240, 1.);
+    let mut r = Renderer::new(&s, base).unwrap();
+    let expected = r.frame(97).unwrap().to_vec();
+    let whole = r.frame(98).unwrap().to_vec();
+    for frame in 0..97 {
+        r.frame(frame).unwrap();
+    }
+    assert_eq!(r.frame(97).unwrap(), expected);
+    drop(r);
+    s.select(97. / 240., 0.5).unwrap();
+    let mut r = Renderer::new(&s, base).unwrap();
+    s.validate_frames(base).unwrap();
+    assert_eq!(r.frame(97).unwrap(), expected);
+    drop(r);
+    let other = scene(json!([c]), 64, 120, 1.);
+    assert_eq!(
+        Renderer::new(&other, base).unwrap().frame(49).unwrap(),
+        whole
+    );
+}
