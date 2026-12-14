@@ -363,6 +363,10 @@ impl Sample {
         }
     }
 
+    pub(crate) fn at(self, seconds: f64) -> Self {
+        Self { seconds, ..self }
+    }
+
     pub fn reached(self, boundary: f64) -> bool {
         self.seconds >= boundary || boundary - self.seconds <= self.tolerance
     }
