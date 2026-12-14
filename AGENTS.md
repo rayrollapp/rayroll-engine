@@ -4,6 +4,15 @@ Velora renders local JSON scenes with Rust, Skia, Taffy and FFmpeg. Run commands
 
 On macOS, Velora uses Metal by default and shares MP4 frames with VideoToolbox. Read the CLI result’s `backend` field to see the active path. Set `VELORA_BACKEND=metal` to require hardware or `VELORA_BACKEND=cpu` for software. The default `auto` allows CPU fallback. The Apple bridge in `src/apple.m` needs the macOS SDK. Run the integration suite with both backend settings when changing `src/metal.rs` or the bridge.
 
+## Design principles
+
+Velora is a small, programmable visual engine. Maximize what authors can express with a few clear instructions while keeping rendering efficient and deterministic.
+
+- Before adding a feature, identify the repeated work it removes and how it helps across different kinds of scenes. Prefer the smallest primitive that composes with existing features.
+- Prioritize mathematical geometry construction, spatial relationships and deformation. For example, let authors sample a curve to place both leaf veins and river highlights.
+- Give authors tools to define and reuse their own content through functions, parameters, components and references. Keep asset collections, artistic themes, ready-made UI widgets and object-specific behaviors outside the engine.
+- Judge improvements by the instructions an author can eliminate at comparable visual quality. Include custom generators and libraries in that assessment.
+
 ## Author a scene
 
 - Get the current JSON Schema with `cargo run --quiet --locked -- schema`. Generate only fields it accepts.
