@@ -121,6 +121,7 @@ impl Metal {
                 unsafe { check(vel_submit(target, index - range.start)) }
             })
             .with_context(|| format!("Metal frame {index}"))?;
+            scene.report(index);
         }
         // SAFETY: the target drains the remaining submitted frames in order
         // and lives through writer completion.

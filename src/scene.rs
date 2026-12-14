@@ -41,6 +41,8 @@ pub struct Scene {
     pub audio: Vec<Audio>,
     #[serde(skip)]
     pub(crate) window: Option<std::ops::Range<u32>>,
+    #[serde(skip)]
+    pub progress: bool,
 }
 
 fn default_width() -> u32 {
@@ -582,6 +584,19 @@ impl Scene {
 
     pub fn output_frames(&self) -> std::ops::Range<u32> {
         self.window.clone().unwrap_or_else(|| 0..self.frames())
+    }
+
+    pub(crate) fn report(&self, i: u32) {
+        if self.progress {
+            let range = self.output_frames();
+            let done = i - range.start + 1;
+            if done == 1 || done.is_multiple_of(self.fps) || i + 1 == range.end {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"rendered":done,"total":range.len()})
+                );
+            }
+        }
     }
 
     pub fn frames(&self) -> u32 {
