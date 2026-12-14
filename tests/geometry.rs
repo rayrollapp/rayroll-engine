@@ -49,3 +49,26 @@ fn follow_positions_the_curve_without_replacing_its_geometry() {
         assert_eq!(lit(f, 43, 32), kind == "animated");
     }
 }
+
+#[test]
+fn coincident_points_recover_with_one_or_two_pins() {
+    for both in [false, true] {
+        let mut c = cord("=10+10*u+min(time*1200,10)*(1-u)");
+        if both {
+            c["curve"]["x"] = json!("=10+20*u+min(time*1200,10)*(1-u)");
+            c["curve"]["samples"] = json!(3);
+            c["curve"]["rope"]["pin_end"] = json!(true);
+        }
+        let s = scene(json!([c]), 64, 120, 1.);
+        let mut r = Renderer::new(&s, Path::new(".")).unwrap();
+        let f = r.frame(1).unwrap().to_vec();
+        assert!(lit(&f, 20, 24) && lit(&f, 29, 24));
+        if both {
+            assert!(lit(&f, 25, 32) || lit(&f, 25, 15));
+        } else {
+            assert!(!lit(&f, 18, 24));
+        }
+        r.frame(8).unwrap();
+        assert_eq!(r.frame(1).unwrap(), f);
+    }
+}
