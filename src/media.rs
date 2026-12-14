@@ -444,6 +444,32 @@ fn samples(time: f64) -> u64 {
     (time * f64::from(AUDIO_RATE)).round() as u64
 }
 
+struct Clip {
+    path: PathBuf,
+    delay: u64,
+    length: u64,
+    trim: f64,
+    volume: f64,
+}
+impl Clip {
+    // Give compressed audio a second of decoder preroll, then cut on the
+    // same 48 kHz sample grid in both the streaming and disk mixers.
+    fn input(&self, cmd: &mut Command) -> String {
+        let seek = (self.trim - 1.).max(0.);
+        if seek > 0. {
+            cmd.arg("-ss").arg(seconds(seek));
+        }
+        cmd.arg("-i").arg(&self.path);
+        let start = samples(self.trim - seek);
+        let end = start + self.length;
+        let volume = self.volume;
+        format!(
+            "aformat=sample_rates={AUDIO_RATE}:channel_layouts=stereo,\
+                 atrim=start_sample={start}:end_sample={end},asetpts=PTS-STARTPTS,volume={volume}"
+        )
+    }
+}
+
 fn add_audio(command: &mut Command, base: &Path, scene: &crate::Scene) -> Result<()> {
     let audio = &scene.audio;
     let mut filters = String::new();
