@@ -89,7 +89,8 @@ impl Metal {
                 scene.fps as i32,
             ))?;
         }
-        for index in 0..scene.frames() {
+        let range = scene.output_frames();
+        for index in range.clone() {
             objc2::rc::autoreleasepool(|_| -> Result<()> {
                 let mut texture = ptr::null_mut();
                 // SAFETY: the target retains the pixel buffer and Metal view
@@ -117,12 +118,12 @@ impl Metal {
                     "Metal command submission failed"
                 );
                 drop(surface);
-                unsafe { check(vel_submit(target, index)) }
+                unsafe { check(vel_submit(target, index - range.start)) }
             })
             .with_context(|| format!("Metal frame {index}"))?;
         }
         // SAFETY: the target drains the remaining submitted frames in order
         // and lives through writer completion.
-        unsafe { check(vel_finish(target, scene.frames())) }
+        unsafe { check(vel_finish(target, range.end - range.start)) }
     }
 }

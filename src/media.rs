@@ -57,7 +57,12 @@ pub struct Encoder {
 
 impl Encoder {
     pub fn new(output: &Path, base: &Path, scene: &crate::Scene) -> Result<Self> {
-        let (width, height, fps, frames) = (scene.width, scene.height, scene.fps, scene.frames());
+        let (width, height, fps, frames) = (
+            scene.width,
+            scene.height,
+            scene.fps,
+            scene.output_frames().len() as u32,
+        );
         let frame_bytes = frame_bytes(width, height)?;
         ensure!(
             fps > 0 && frames > 0,

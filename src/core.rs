@@ -84,7 +84,7 @@ pub fn render_mp4_backend(scene: &Scene, base: &Path, output: &Path) -> Result<&
     let _ = mode;
     let mut renderer = Renderer::with_mode(scene, base, Backend::Cpu)?;
     let mut encoder = media::Encoder::new(output, base, scene)?;
-    for i in 0..scene.frames() {
+    for i in scene.output_frames() {
         encoder.write(renderer.frame(i).with_context(|| format!("frame {i}"))?)?;
     }
     encoder.finish()?;
