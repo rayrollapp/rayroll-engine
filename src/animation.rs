@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use skia_safe::Color;
 const COLOR_PATTERN: &str = r"^(#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?|=hsl\(.+\))$";
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Spring {
     pub from: f32,
@@ -17,7 +17,7 @@ pub struct Spring {
     pub spring: Physics,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Physics {
     pub mass: f64,
@@ -68,14 +68,14 @@ impl Spring {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum ColorTrack {
     /// #RRGGBB, #RRGGBBAA or =hsl(hue_degrees,saturation_percent,lightness_percent).
     Solid(#[schemars(extend("pattern" = COLOR_PATTERN))] Ink),
     Keys(#[schemars(length(min = 1))] Vec<ColorKey>),
 }
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ColorKey {
     time: f64,
@@ -85,7 +85,7 @@ pub struct ColorKey {
     easing: Easing,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
 #[schemars(with = "String")]
 pub enum Ink {

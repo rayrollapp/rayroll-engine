@@ -286,7 +286,7 @@ pub enum Effect {
     Wipe,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Value {
     Constant(f32),
@@ -302,7 +302,7 @@ impl Default for Value {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Keyframe {
     #[schemars(range(min = 0))]

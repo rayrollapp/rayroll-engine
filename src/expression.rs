@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
 #[schemars(with = "String")]
 pub struct Expression(String, Term, bool);
@@ -15,7 +15,7 @@ impl Serialize for Expression {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Term {
     Number(f64),
     Variable(fn(Sample) -> f64),
