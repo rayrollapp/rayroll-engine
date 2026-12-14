@@ -1,0 +1,319 @@
+pub mod common;
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+use velora::{Renderer, Scene, director::compile};
+
+fn document(nodes: Value) -> Value {
+    json!({"width":64,"height":64,"fps":10,"duration":2,"nodes":nodes})
+}
+// What the check command runs before it reports success.
+fn checked(document: Value, base: &Path) -> anyhow::Result<Scene> {
+    let scene = compile(document, base)?.scene;
+    Renderer::new(&scene, base)?;
+    scene.validate_frames(base)?;
+    Ok(scene)
+}
+fn rejection(document: Value, base: &Path) -> String {
+    match checked(document.clone(), base) {
+        Ok(_) => panic!("scene should be rejected: {document}"),
+        Err(error) => format!("{error:#}"),
+    }
+}
+fn pixel(f: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let i = (64 * y + x) * 4;
+    f[i..i + 3].try_into().unwrap()
+}
+
+#[test]
+fn check_finds_the_first_failing_frame_of_computed_values() {
+    let dir = common::scratch("dynamic");
+    fs::write(
+        dir.0.join("e.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect id="r" width="8" height="8"/><path id="p" d="M0 0H9" stroke="red"/></svg>"#,
+    )
+    .unwrap();
+    let pole = "=1/(time-1)";
+    let hsl = "=hsl(0,time*100,50)";
+    for (nodes, expected) in [
+        (
+            json!([{"kind":"rectangle","opacity":"=time"}]),
+            "nodes[0]: frame 11: invalid opacity value 1.1 at 1.1s",
+        ),
+        (
+            json!([{"kind":"rectangle"},{"kind":"rectangle","x":pole}]),
+            "nodes[1]: frame 10: invalid x value NaN at 1s",
+        ),
+        (
+            json!([{"kind":"rectangle","scale":"=1-time"}]),
+            "nodes[0]: frame 11: invalid scale value",
+        ),
+        (
+            json!([{"kind":"rectangle","fill":hsl}]),
+            "nodes[0]: frame 11: fill: invalid HSL components (0, 110, 50) at 1.1s",
+        ),
+        (
+            json!([{"kind":"rectangle","stroke":[{"time":0,"value":"#ff0000"},{"time":1,"value":hsl}]}]),
+            "nodes[0]: frame 11: stroke: invalid HSL",
+        ),
+        (
+            json!([{"kind":"rectangle","gradient":{"from":"#000000","to":hsl}}]),
+            "nodes[0]: frame 11: gradient.to: invalid HSL",
+        ),
+        (
+            json!([{"kind":"rectangle","gradient":{"from":"#000000","to":"#ffffff","angle":pole}}]),
+            "nodes[0]: frame 10: invalid gradient angle value NaN",
+        ),
+        (
+            json!([{"kind":"path","path":"M0 0H9","reveal":pole}]),
+            "nodes[0]: frame 10: invalid reveal value NaN",
+        ),
+        (
+            json!([{"kind":"path","path":"M0 0H9","morph":{"to":"M0 0H5","progress":pole}}]),
+            "nodes[0]: frame 10: invalid morph.progress value NaN",
+        ),
+        (
+            json!([{"kind":"rectangle","motion_path":{"path":"M0 0H9","progress":pole}}]),
+            "nodes[0]: frame 10: invalid motion_path.progress value NaN",
+        ),
+        (
+            json!([{"kind":"rectangle","z":"=time*1200"}]),
+            "nodes[0]: frame 10: projection reaches the near plane",
+        ),
+        (
+            json!([{"kind":"svg","src":"e.svg","elements":[{"target":"#r","x":pole}]}]),
+            "nodes[0]: frame 10: invalid #r x value NaN at 1s",
+        ),
+        (
+            json!([{"kind":"svg","src":"e.svg","elements":[{"target":"#p","reveal":pole}]}]),
+            "nodes[0]: frame 10: invalid #p reveal value NaN",
+        ),
+        (
+            json!([{"kind":"svg","src":"e.svg","elements":[{"target":"#r","opacity":"=time"}]}]),
+            "nodes[0]: frame 11: invalid #r opacity value 1.1",
+        ),
+        // A constant expression on a path or SVG track is tested at time 0.
+        (
+            json!([{"kind":"svg","src":"e.svg","elements":[{"target":"#r","x":"=1/0"}]}]),
+            "nodes[0]: invalid #r x value NaN at 0s",
+        ),
+        (
+            json!([{"kind":"path","path":"M0 0H9","reveal":"=sqrt(0-1)"}]),
+            "nodes[0]: invalid reveal value NaN at 0s",
+        ),
+        // Computed SVG offsets keep the coordinate limit of constants.
+        (
+            json!([{"kind":"svg","src":"e.svg","elements":[{"target":"#r","x":"=time*100000000"}]}]),
+            "nodes[0]: frame 2: invalid #r x value 20000000 at 0.2s",
+        ),
+        // Local clocks follow nested starts, masks and repeat instances.
+        (
+            json!([{"kind":"group","start":0.5,"children":[
+                {"kind":"rectangle"},{"kind":"rectangle","start":0.25,"x":"=1/(time-0.25)"}]}]),
+            "nodes[0]: children[1]: frame 10: invalid x value NaN at 0.25s",
+        ),
+        (
+            json!([{"kind":"rectangle","start":1,"mask":{"kind":"ellipse","fill":"=hsl(0,time*200,50)"}}]),
+            "nodes[0]: mask: frame 16: fill: invalid HSL",
+        ),
+        (
+            json!([{"kind":"rectangle","repeat":3,"x":"=1/(time*10-index-5)"}]),
+            "nodes[0]: frame 5: invalid x value NaN at 0.5s",
+        ),
+    ] {
+        let message = rejection(document(nodes), &dir.0);
+        assert!(message.contains(expected), "{message}");
+    }
+    let mut scene = document(json!([]));
+    scene["background"] = json!(hsl);
+    let message = rejection(scene, &dir.0);
+    assert!(
+        message.contains("background: frame 11: invalid HSL"),
+        "{message}"
+    );
+}
+
+#[test]
+fn checked_scenes_render_every_frame() {
+    let spring = |from: f32, to: f32| json!({"from":from,"to":to,"spring":{"mass":1,"stiffness":200,"damping":2}});
+    let nodes = json!([
+        {"kind":"rectangle","repeat":4,"width":8,"height":8,"x":"=index*16","y":"=8*sin(TAU*time+index)+20"},
+        {"kind":"path","path":"M0 0H40","stroke":"#ffffff","stroke_width":2,"reveal":"=time-1"},
+        {"kind":"rectangle","width":8,"height":8,"opacity":spring(0.,1.),"x":spring(0.,40.)},
+        // These poles lie outside the frames on which the nodes are drawn.
+        {"kind":"rectangle","duration":0.4,"x":"=1/(time-0.5)"},
+        {"kind":"group","start":1.5,"children":[{"kind":"rectangle","fill":"=hsl(0,time*100,50)"}]},
+        {"kind":"rectangle","x":"=1/(time-0.55)","fill":"=hsl(360*progress,100,50)"}
+    ]);
+    let scene = checked(document(nodes), Path::new(".")).unwrap();
+    let mut renderer = Renderer::new(&scene, Path::new(".")).unwrap();
+    for frame in 0..scene.frames() {
+        renderer.frame(frame).unwrap();
+    }
+}
+
+#[test]
+fn parser_messages_reach_the_author() {
+    for (node, expected) in [
+        (
+            json!({"kind":"rectangle","x":"=sin(time"}),
+            r#"nodes[0]: x: invalid expression "=sin(time": missing )"#,
+        ),
+        (
+            json!({"kind":"rectangle","y":"=2 +* 3"}),
+            r#"nodes[0]: y: invalid expression "=2 +* 3": unknown variable """#,
+        ),
+        (
+            json!({"kind":"rectangle","gradient":{"from":"#000000","to":"#ffffff","angle":"=speed"}}),
+            r#"nodes[0]: gradient angle: invalid expression "=speed": unknown variable "speed""#,
+        ),
+        (
+            json!({"kind":"path","path":"M0 0H9","reveal":"=1e999"}),
+            "nodes[0]: reveal: invalid expression \"=1e999\": nonfinite number",
+        ),
+        (
+            json!({"kind":"rectangle","x":"=2e"}),
+            "unexpected input \"e\"",
+        ),
+        (
+            json!({"kind":"rectangle","fill":"=hsl(0,50)"}),
+            r#"nodes[0]: fill: invalid color "=hsl(0,50)": expected hsl(h,s,l)"#,
+        ),
+        (
+            json!({"kind":"rectangle","stroke":[{"time":0,"value":"=hsl(0,50,hue)"}]}),
+            r#"nodes[0]: stroke: invalid color "=hsl(0,50,hue)": unknown variable "hue""#,
+        ),
+        (
+            json!({"kind":"rectangle","fill":"#GG0000"}),
+            r##"nodes[0]: fill: invalid color "#GG0000", expected #RRGGBB"##,
+        ),
+    ] {
+        let message = rejection(document(json!([node])), Path::new("."));
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
+#[test]
+fn numbers_accept_scientific_notation() {
+    for (source, expected) in [
+        ("=1e3", 1000.),
+        ("=1.5E+2 + 2e-1", 150.2),
+        ("=.5e1*time", 10.),
+        ("=2e0", 2.),
+    ] {
+        let track: velora::scene::Value = serde_json::from_value(json!(source)).unwrap();
+        assert_eq!(track.at(2.), expected, "{source}");
+    }
+    checked(
+        document(json!([{"kind":"rectangle","x":"=1e1"}])),
+        Path::new("."),
+    )
+    .unwrap();
+}
+
+#[test]
+fn spring_undershoot_does_not_mirror_the_layer() {
+    let nodes = json!([{"kind":"rectangle","x":30,"y":30,"width":20,"height":20,
+        "anchor_x":0,"anchor_y":0,
+        "scale":{"from":1,"to":0,"spring":{"mass":1,"stiffness":200,"damping":2}}}]);
+    let scene = compile(document(nodes), Path::new(".")).unwrap().scene;
+    assert!(scene.nodes[0].scale.at(0.2) < -0.5);
+    let mut renderer = Renderer::new(&scene, Path::new(".")).unwrap();
+    assert_eq!(pixel(renderer.frame(0).unwrap(), 40, 40), [255; 3]);
+    // The spring is negative at 0.2s. Nothing may appear mirrored through the anchor.
+    assert!(
+        renderer
+            .frame(2)
+            .unwrap()
+            .chunks(4)
+            .all(|p| p[..3] == [0; 3])
+    );
+    // It is positive again at 0.5s.
+    assert_eq!(pixel(renderer.frame(5).unwrap(), 32, 32), [255; 3]);
+}
+
+#[test]
+fn expansion_errors_name_the_authored_node() {
+    let rect = json!({"kind":"rectangle"});
+    for (nodes, expected) in [
+        (
+            json!([rect, {"kind":"rectangle","repeat":0}]),
+            "nodes[1]: repeat must be at least 1",
+        ),
+        (
+            json!([{"kind":"rectangle","repeat":-1}]),
+            "nodes[0]: repeat must be a positive integer",
+        ),
+        (
+            json!([{"kind":"rectangle","repeat":20001}]),
+            "nodes[0]: expanded node limit of 20000 exceeded",
+        ),
+        (
+            json!([rect, {"kind":"group","repeat":200,"children":[rect, {"kind":"rectangle","repeat":200}]}]),
+            "nodes[1].children[1]: expanded node limit of 20000 exceeded",
+        ),
+        (
+            json!([{"kind":"rectangle","mask":{"kind":"ellipse","repeat":2}}]),
+            "nodes[0]: mask: wrap repeated masks in a group",
+        ),
+        (
+            json!([{"kind":"rectangle","mask":{"kind":"group","children":[{"kind":"ellipse","repeat":0}]}}]),
+            "nodes[0].mask.children[0]: repeat must be at least 1",
+        ),
+        (
+            json!([rect, {"use":"missing-component"}]),
+            "nodes[1]: component missing-component: unknown component",
+        ),
+    ] {
+        let message = rejection(document(nodes), Path::new("."));
+        assert!(message.starts_with(expected), "{message}");
+    }
+    let project = json!({"library":{"components":{"card":{"nodes":[
+            {"kind":"group","children":[rect, {"kind":"rectangle","repeat":0}]}]}}},
+        "sequence":[{"duration":1,"nodes":[rect]},{"duration":1,"nodes":[rect, {"use":"card"}]}]});
+    let message = rejection(project, Path::new("."));
+    assert!(
+        message
+            .starts_with("sequence[1].nodes[1].children[0].children[1]: repeat must be at least 1"),
+        "{message}"
+    );
+}
+
+#[test]
+fn cli_check_and_render_reject_a_late_failure_before_drawing() {
+    let dir = common::scratch("late");
+    let scene = document(json!([{"kind":"rectangle","opacity":"=time"}]));
+    fs::write(dir.0.join("scene.json"), scene.to_string()).unwrap();
+    let run = |args: &[&str]| {
+        let result = common::cli()
+            .current_dir(&dir.0)
+            .args(args)
+            .output()
+            .unwrap();
+        let text = if result.status.success() {
+            result.stdout
+        } else {
+            result.stderr
+        };
+        let value: Value = serde_json::from_slice(&text).unwrap();
+        (result.status.success(), value)
+    };
+    let expected = "nodes[0]: frame 11: invalid opacity value 1.1 at 1.1s";
+    assert_eq!(
+        run(&["check", "scene.json"]),
+        (false, json!({"ok":false,"error":expected}))
+    );
+    assert_eq!(
+        run(&["render", "scene.json", "out.mp4"]),
+        (false, json!({"ok":false,"error":expected}))
+    );
+    assert!(!dir.0.join("out.mp4").exists());
+    // A still tests time 0 and the frame it draws.
+    assert!(run(&["frame", "scene.json", "10", "ten.png"]).0);
+    let (ok, late) = run(&["frame", "scene.json", "11", "eleven.png"]);
+    assert!(
+        !ok && late["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalid opacity value 1.1")
+    );
+}

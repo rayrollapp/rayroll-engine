@@ -1,0 +1,410 @@
+pub mod common;
+use serde_json::{Value, json};
+use velora::{Renderer, Scene};
+
+fn fixture(body: &str, tracks: Value) -> (common::Scratch, Scene) {
+    let tmp = common::scratch("svg");
+    std::fs::write(tmp.0.join("world.svg"),format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">{body}</svg>"#)).unwrap();
+    let scene = common::scene(
+        json!([{"kind":"svg","src":"world.svg","elements":tracks}]),
+        64,
+        10,
+        1.,
+    );
+    (tmp, scene)
+}
+fn pixel(buf: &[u8], x: usize, y: usize) -> &[u8] {
+    let i = 4 * (y * 64 + x);
+    &buf[i..i + 3]
+}
+
+#[test]
+fn parent_and_child_keep_authored_transforms_across_seeks() {
+    let (dir, scene) = fixture(
+        r##"<g id="car" transform="translate(4 8)">
+        <rect x="0" y="0" width="20" height="20" fill="#ff0000"/>
+        <g id="wheel" transform="translate(2 2)" opacity="0.5">
+        <rect width="8" height="4" fill="#0000ff"/></g></g>
+        <rect x="40" y="10" width="2" height="8" fill="#00ff00"/>"##,
+        json!([{"target":"#wheel","pivot":[4,4],"rotation":[{"time":0,"value":0},{"time":0.5,"value":90}],"opacity":0.5},
+               {"target":"#car","x":[{"time":0,"value":0},{"time":0.5,"value":32}]}]),
+    );
+    let mut r = Renderer::new(&scene, &dir.0).unwrap();
+    let start = r.frame(0).unwrap().to_vec();
+    assert!((62..=66).contains(&pixel(&start, 7, 11)[2]));
+    let mid = r.frame(5).unwrap().to_vec();
+    assert_eq!(pixel(&mid, 7, 11), [0, 0, 0]);
+    assert_eq!(pixel(&mid, 39, 11), [255, 0, 0]);
+    assert_eq!(pixel(&mid, 41, 12), [0, 255, 0]);
+    assert!((62..=66).contains(&pixel(&mid, 44, 16)[2]));
+    assert_eq!(r.frame(0).unwrap(), start);
+    assert_eq!(r.frame(5).unwrap(), mid);
+}
+
+fn progress() -> Value {
+    json!([{"time":0,"value":0},{"time":0.8,"value":1}])
+}
+
+#[test]
+fn reveal_and_morph_work_on_svg_and_native_paths() {
+    let line = "M4 10 H20 M28 10 H60";
+    let shape = "M4 22 L16 22 L16 34 L4 34 Z";
+    let morph = json!({"to":"M36 22 L48 22 L48 34 L36 34 Z","progress":progress()});
+    let (tmp, svg) = fixture(
+        &format!(
+            r#"<path id="line" stroke="white" stroke-width="4" fill="none" d="{line}"/><path id="box" fill="white" d="{shape}"/>"#
+        ),
+        json!([{"target":"#line","reveal":progress()},{"target":"#box","morph":morph}]),
+    );
+    let native = common::scene(
+        json!([
+        {"kind":"path","path":line,"stroke":"#ffffff","stroke_width":4,"fill":"#00000000","reveal":progress()},
+        {"kind":"path","path":shape,"morph":morph}]),
+        64,
+        10,
+        1.,
+    );
+    for s in [&svg, &native] {
+        let mut renderer = Renderer::new(s, &tmp.0).unwrap();
+        for i in [0, 4, 8, 4, 0] {
+            let frame = renderer.frame(i).unwrap();
+            assert_eq!(pixel(frame, 8, 10)[0], if i == 0 { 0 } else { 255 });
+            assert_eq!(pixel(frame, 32, 10)[0], if i == 0 { 0 } else { 255 });
+            assert_eq!(pixel(frame, 44, 10)[0], if i == 8 { 255 } else { 0 });
+            assert_eq!(pixel(frame, 10 + i as usize * 4, 28), [255; 3]);
+        }
+    }
+}
+
+#[test]
+fn pivot_follows_distance_and_tangent_on_both_paths() {
+    let route = json!({"path":"M 10 10 L 20 10 L 20 40","orient":true,"progress":progress()});
+    let (tmp, svg) = fixture(
+        r#"<rect id="pin" x="4" y="8" width="12" height="4" fill="white" transform="translate(6 6)"/>"#,
+        json!([{"target":"#pin","pivot":[10,10],"motion_path":route}]),
+    );
+    let native = common::scene(
+        json!([{"kind":"rectangle","width":12,"height":4,"motion_path":route}]),
+        64,
+        10,
+        1.,
+    );
+    for s in [&svg, &native] {
+        let mut renderer = Renderer::new(s, &tmp.0).unwrap();
+        let mid = renderer.frame(4).unwrap();
+        assert_eq!(pixel(mid, 20, 24), [255; 3]);
+        assert_eq!(pixel(mid, 24, 20), [0; 3]);
+        assert_eq!(pixel(renderer.frame(8).unwrap(), 20, 43), [255; 3]);
+        assert_eq!(pixel(renderer.frame(0).unwrap(), 14, 10), [255; 3]);
+    }
+}
+
+#[test]
+fn isolated_instances_of_one_file() {
+    let (dir, mut s) = fixture(
+        r#"<circle id="dot" cx="6" cy="6" r="4" fill="red"/>"#,
+        json!([{"target":"#dot","x":20}]),
+    );
+    s.nodes.push(
+        serde_json::from_value(
+            json!({"kind":"svg","src":"world.svg","elements":[{"target":"#dot","y":20}]}),
+        )
+        .unwrap(),
+    );
+    let mut r = Renderer::new(&s, &dir.0).unwrap();
+    let frame = r.frame(0).unwrap();
+    assert_eq!(pixel(frame, 6, 26), [255, 0, 0]);
+    assert_eq!(pixel(frame, 26, 6), [255, 0, 0]);
+    assert_eq!(pixel(frame, 26, 26), [0, 0, 0]);
+}
+
+#[test]
+fn invalid_svg_tracks_fail_before_rendering() {
+    let body = r#"<circle id="dot" r="2"/><path id="p" d="M0 0 L4 4"/><defs id="defs"/>"#;
+    for tracks in [
+        json!([{"target":"#missing"}]),
+        json!([{"target":"dot"}]),
+        json!([{"target":"#dot"},{"target":"#dot"}]),
+        json!([{"target":"#dot","opacity":1.1}]),
+        json!([{"target":"#dot","reveal":0.5}]),
+        json!([{"target":"#p","morph":{"to":"M0 0 Q10 10 20 5","progress":0.5}}]),
+        json!([{"target":"#p","motion_path":{"path":"M0 0 L0 0","progress":1}}]),
+        json!([{"target":"#defs"}]),
+    ] {
+        let (dir, s) = fixture(body, tracks.clone());
+        assert!(Renderer::new(&s, &dir.0).is_err(), "{tracks}");
+    }
+    let (dir, s) = fixture(r#"<g id="a"/><g id="a"/>"#, json!([{"target":"#a"}]));
+    assert!(Renderer::new(&s, &dir.0).is_err());
+}
+
+#[test]
+fn collapsed_morph_is_empty_for_one_frame_then_recovers() {
+    let morph = json!({"to":"M52 20 L12 20","progress":progress()});
+    let (dir, svg) = fixture(
+        r#"<path id="line" d="M12 20 L52 20" stroke="white" stroke-width="4" fill="none"/>"#,
+        json!([{"target":"#line","morph":morph,"reveal":0.5}]),
+    );
+    let native = common::scene(
+        json!([{"kind":"path","path":"M12 20 L52 20",
+        "stroke":"#ffffff","stroke_width":4,"fill":"#00000000","morph":morph,"reveal":0.5}]),
+        64,
+        10,
+        1.,
+    );
+    for scene in [&svg, &native] {
+        let mut r = Renderer::new(scene, &dir.0).unwrap();
+        let before = r.frame(3).unwrap().to_vec();
+        assert_eq!(pixel(&before, 29, 20), [255; 3]);
+        assert!(
+            r.frame(4)
+                .unwrap()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[..3] == [0; 3])
+        );
+        assert_eq!(pixel(r.frame(5).unwrap(), 35, 20), [255; 3]);
+        assert_eq!(r.frame(3).unwrap(), before);
+    }
+}
+
+#[test]
+fn svg2_references_render_and_override_legacy_attributes() {
+    let body = r##"<defs><rect id="tile" width="12" height="12" fill="lime"/></defs>
+      <use id="copy" href="#tile" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#missing"/>
+      <image x="24" width="12" height="12" id="photo" href='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'/>
+      <use y="42" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#tile"/>
+      <use x="24" y="42" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#missing" href="#tile"/>"##;
+    for y in [0, 16] {
+        let tracks = if y == 0 {
+            json!([])
+        } else {
+            json!([{"target":"#copy","y":y},{"target":"#photo","y":y}])
+        };
+        let (dir, s) = fixture(body, tracks);
+        let mut r = Renderer::new(&s, &dir.0).unwrap();
+        let frame = r.frame(0).unwrap();
+        assert_eq!(pixel(frame, 5, y + 5), [0, 255, 0]);
+        assert_eq!(pixel(frame, 29, y + 5), [255, 0, 0]);
+        assert_eq!(pixel(frame, 5, 47), [0, 255, 0]);
+        assert_eq!(pixel(frame, 29, 47), [0, 255, 0]);
+    }
+}
+
+#[test]
+fn svg_doctype_is_ignored_but_entity_declarations_are_rejected() {
+    let (dir, s) = fixture("", json!([{"target":"#dot","x":10}]));
+    let file = dir.0.join("world.svg");
+    let doc = |decl: &str| {
+        format!(
+            r#"<?xml version="1.0"?>
+        <!-- exported artwork -->{decl}
+        <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <circle id="dot" cx="6" cy="6" r="4" fill="red"/></svg>"#
+        )
+    };
+    for declaration in [
+        "<!DOCTYPE svg>",
+        r#"<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+        "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">"#,
+        r#"<!DOCTYPE svg SYSTEM "missing.dtd">"#,
+    ] {
+        std::fs::write(&file, doc(declaration)).unwrap();
+        let mut r = Renderer::new(&s, &dir.0).unwrap();
+        assert_eq!(pixel(r.frame(0).unwrap(), 16, 6), [255, 0, 0]);
+    }
+    for decl in [
+        r#"<!DOCTYPE svg [<!ENTITY name "value">]>"#,
+        r#"<!DOCTYPE svg [<!ENTITY name SYSTEM "missing.txt">]>"#,
+    ] {
+        std::fs::write(&file, doc(decl)).unwrap();
+        assert!(Renderer::new(&s, &dir.0).is_err());
+    }
+}
+
+#[test]
+fn unit_viewbox_keeps_curves_visible_for_motion_and_reveal() {
+    let loop_path = "M.5 .5 C0 0 1 0 .5 .5";
+    let (dir, scene) = fixture(
+        "",
+        json!([
+            {"target":"#loop","reveal":0.5},
+            {"target":"#dot","motion_path":{"path":loop_path,"progress":0.5}}
+        ]),
+    );
+    std::fs::write(
+        dir.0.join("world.svg"),
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 1 1">
+        <path id="loop" d="{loop_path}" stroke="white" fill="none" stroke-width=".05"/>
+        <circle id="dot" r=".06" fill="red"/></svg>"#
+        ),
+    )
+    .unwrap();
+    let mut renderer = Renderer::new(&scene, &dir.0).unwrap();
+    let f = renderer.frame(0).unwrap();
+    assert_eq!(pixel(f, 32, 8), [255, 0, 0]);
+    assert!(pixel(f, 23, 16)[1] > 64);
+    assert_eq!(pixel(f, 41, 16), [0, 0, 0]);
+}
+
+#[test]
+fn reveal_keeps_round_dots_in_sequence() {
+    let (dir, scene) = fixture(
+        r#"<path id="ink" d="M8 8 L8 8 M8 20 H40 M48 8 L48 8 M8 32 H40" fill="none" stroke="white" stroke-width="6" stroke-linecap="round"/>"#,
+        json!([{"target":"#ink","reveal":progress()}]),
+    );
+    let mut r = Renderer::new(&scene, &dir.0).unwrap();
+    for (i, first, second) in [(0, 0, 0), (2, 255, 0), (6, 255, 255), (2, 255, 0)] {
+        let f = r.frame(i).unwrap();
+        assert_eq!(pixel(f, 8, 8)[0], first);
+        assert_eq!(pixel(f, 48, 8)[0], second);
+    }
+}
+
+#[test]
+fn unsized_path_uses_its_own_bounds_for_the_moving_anchor() {
+    let s = common::scene(
+        json!([{"kind":"path","path":"M4 6 h10 v10 h-10 Z",
+        "motion_path":{"path":"M10 12 H50","progress":progress()}}]),
+        64,
+        10,
+        1.,
+    );
+    let mut r = Renderer::new(&s, std::path::Path::new(".")).unwrap();
+    for (i, x) in [(0, 10), (4, 30), (8, 50)] {
+        let f = r.frame(i).unwrap();
+        assert_eq!(pixel(f, x, 12), [255; 3]);
+        assert_eq!(pixel(f, x + 6, 12), [0; 3]);
+    }
+}
+
+#[test]
+fn static_legacy_xml_preserves_declared_defaults_and_editor_prefixes() {
+    let (dir, s) = fixture("", json!([]));
+    let file = dir.0.join("world.svg");
+    for (header, extra, fill) in [
+        ("", "<sodipodi:tag/><!-- href -->", "fill='red'"),
+        (
+            "<!DOCTYPE svg [<!ATTLIST rect fill CDATA 'red'>]>",
+            "<!-- href -->",
+            "",
+        ),
+        ("<!DOCTYPE svg>", "<!-- <!ENTITY -->", "fill='red'"),
+    ] {
+        std::fs::write(&file,format!(r#"{header}<svg width="64" height="64" xmlns="http://www.w3.org/2000/svg">{extra}<rect width="32" height="32" {fill}/></svg>"#)).unwrap();
+        let mut r = Renderer::new(&s, &dir.0).unwrap();
+        assert_eq!(
+            pixel(r.frame(0).unwrap(), 5, 5),
+            [255, 0, 0],
+            "{header} {extra}"
+        );
+    }
+}
+
+#[test]
+fn only_target_ids_must_be_unique_and_common_encodings_work() {
+    let (dir, s) = fixture("", json!([{"target":"#live","x":8}]));
+    let body = r#"<svg width="64" height="64"><g id="unused"/><g id="unused"/><title>café</title><rect id="live" width="8" height="8" fill="red"/></svg>"#;
+    let latin = format!(r#"<?xml version="1.0" encoding="ISO-8859-1"?>{body}"#);
+    for bytes in [
+        body.as_bytes().to_vec(),
+        latin.chars().map(|c| c as u8).collect(),
+        std::iter::once(0xfeff)
+            .chain(body.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+        std::iter::once(0xfeff)
+            .chain(body.encode_utf16())
+            .flat_map(u16::to_be_bytes)
+            .collect(),
+    ] {
+        std::fs::write(dir.0.join("world.svg"), bytes).unwrap();
+        let mut r = Renderer::new(&s, &dir.0).unwrap();
+        assert_eq!(pixel(r.frame(0).unwrap(), 12, 4), [255, 0, 0]);
+    }
+}
+
+#[test]
+fn bad_path_reports_node_and_extreme_geometry_fails_preflight() {
+    for data in ["bad path", "M0 0 L1e35 1e35"] {
+        let s = common::scene(
+            json!([{"kind":"group"},{"kind":"path","path":data}]),
+            64,
+            10,
+            1.,
+        );
+        let err = Renderer::new(&s, std::path::Path::new(".")).err().unwrap();
+        assert!(format!("{err:#}").contains("path node 1"), "{err:#}");
+    }
+    let (dir, s) = fixture(
+        r#"<g id="g"/>"#,
+        json!([{"target":"#g","pivot":[1e35,1e35],"scale":1e35}]),
+    );
+    assert!(Renderer::new(&s, &dir.0).is_err());
+}
+
+#[test]
+fn nested_scaled_groups_measure_in_display_pixels() {
+    let route = "M.032 .032 C0 0 .064 0 .032 .032";
+    let (dir, scene) = fixture(
+        &format!(
+            r#"<g transform="scale(25)"><g transform="scale(40)">
+        <path id="loop" d="{route}" fill="none" stroke="white" stroke-width=".004"/>
+        <circle id="point" r=".003" fill="red"/></g></g>"#
+        ),
+        json!([{"target":"#loop","reveal":0.5},
+               {"target":"#point","motion_path":{"path":route,"progress":0.5}}]),
+    );
+    let mut renderer = Renderer::new(&scene, &dir.0).unwrap();
+    let pixels = renderer.frame(0).unwrap();
+    assert_eq!(pixel(pixels, 32, 8), [255, 0, 0]);
+    assert!(pixel(pixels, 23, 16)[1] > 100);
+    assert_eq!(pixel(pixels, 41, 16), [0, 0, 0]);
+}
+
+#[test]
+fn close_only_dots_follow_the_reveal_front() {
+    let (dir, scene) = fixture(
+        r#"<path id="p" d="M8 8Z M8 20H40 M48 8Z M8 32H40"
+        stroke="white" stroke-linecap="round" stroke-width="6" fill="none"/>"#,
+        json!([{"target":"#p","reveal":progress()}]),
+    );
+    let mut renderer = Renderer::new(&scene, &dir.0).unwrap();
+    for (frame, a, b) in [(0, 0, 0), (2, 255, 0), (6, 255, 255), (2, 255, 0)] {
+        let pixels = renderer.frame(frame).unwrap();
+        assert_eq!([pixel(pixels, 8, 8)[0], pixel(pixels, 48, 8)[0]], [a, b]);
+    }
+}
+
+#[test]
+fn declared_encoding_must_match_exactly() {
+    let (dir, scene) = fixture("", json!([{"target":"#x"}]));
+    let file = dir.0.join("world.svg");
+    for (encoding, expected) in [
+        ("ISO-8859-15", false),
+        ("iso-8859-10", false),
+        ("iSo-8859-1", true),
+    ] {
+        let xml = format!(
+            r#"<?xml version="1.0" encoding = '{encoding}'?><svg width="64" height="64"><title>café</title><g id="x"/></svg>"#
+        );
+        std::fs::write(&file, xml.chars().map(|c| c as u8).collect::<Vec<_>>()).unwrap();
+        assert_eq!(Renderer::new(&scene, &dir.0).is_ok(), expected);
+    }
+}
+
+#[test]
+fn static_editor_prefix_does_not_hide_plain_href() {
+    let (dir, scene) = fixture(
+        r##"<sodipodi:tag/><defs><rect id="tile" width="12" height="12" fill="lime"/></defs>
+       <use href="#tile"/><use x="20" xlink:href="#tile"/>"##,
+        json!([]),
+    );
+    let mut renderer = Renderer::new(&scene, &dir.0).unwrap();
+    let pixels = renderer.frame(0).unwrap();
+    for x in [4, 24] {
+        assert_eq!(pixel(pixels, x, 4), [0, 255, 0]);
+    }
+}

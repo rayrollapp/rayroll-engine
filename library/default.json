@@ -1,0 +1,38 @@
+{
+  "tokens": {
+    "canvas": "#080B0A",
+    "ink": "#F6F7EE",
+    "accent": "#B8FF36",
+    "title_size": 96
+  },
+  "motions": {
+    "rise": {
+      "duration": 0.6,
+      "easing": "ease_out",
+      "properties": { "opacity": [0, 1], "y": [42, 0] }
+    },
+    "turn": {
+      "duration": 0.8,
+      "easing": "ease_in_out",
+      "properties": { "tilt_y": [-32, 0], "z": [-180, 0], "opacity": [0, 1] }
+    }
+  },
+  "transitions": {
+    "dissolve": { "kind": "fade", "duration": 0.4 },
+    "push": { "kind": "slide_left", "duration": 0.5 }
+  },
+  "templates": {
+    "title": {
+      "duration": 2,
+      "background": "${canvas}",
+      "nodes": [{
+        "kind": "group", "layout": "column", "gap": 28, "align": "center",
+        "justify": "center", "stagger": 0.12,
+        "children": [
+          { "id": "title", "kind": "text", "text": "${title}", "font_size": "${title_size}", "bold": true, "fill": "${ink}", "motion": "rise" },
+          { "id": "rule", "kind": "rectangle", "width": 128, "height": 6, "radius": 3, "fill": "${accent}", "motion": "turn" }
+        ]
+      }]
+    }
+  }
+}
