@@ -128,3 +128,25 @@ fn only_consumed_guides_are_measured_in_parent_space() {
     s.select(0., 0.5).unwrap();
     s.validate_frames(base).unwrap();
 }
+
+#[test]
+fn projection_sweep_is_independent_of_unrelated_ropes() {
+    let rect = json!({"kind":"rectangle","z":[{"time":0,"value":0,"easing":"spring"},{"time":1,"value":35}]});
+    for nodes in [json!([rect]), json!([rect, cord("=10*u")])] {
+        let mut s = scene(nodes, 64, 10, 1.);
+        s.focal_distance = 40.;
+        Renderer::new(&s, Path::new(".")).unwrap();
+        let err = s.validate_frames(Path::new(".")).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("frame 2") && msg.contains("near plane"),
+            "{msg}"
+        );
+    }
+    let mut c = cord("=10*u");
+    c["motion_path"] = json!({"path":"M0 0H32","progress":0.5});
+    c["tilt_y"] = json!([{"time":0,"value":0},{"time":0.5,"value":60}]);
+    let mut s = scene(json!([c]), 64, 10, 1.);
+    s.focal_distance = 20.;
+    s.validate_frames(Path::new(".")).unwrap();
+}
