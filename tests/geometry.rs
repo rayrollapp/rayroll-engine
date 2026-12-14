@@ -150,3 +150,24 @@ fn projection_sweep_is_independent_of_unrelated_ropes() {
     s.focal_distance = 20.;
     s.validate_frames(Path::new(".")).unwrap();
 }
+
+#[test]
+fn last_short_contour_survives_long_first_contour() {
+    let path = "M0 0H16777216 M0 10H1";
+    let base = Path::new(".");
+    let s = scene(
+        json!([
+            {"kind":"path","id":"g","path":path,"opacity":0},
+            {"kind":"rectangle","width":4,"height":4,"motion_path":{"path":path,"progress":1}},
+            {"kind":"rectangle","width":4,"height":4,"x":10,"follow":{"target":"g","progress":1}},
+            {"kind":"curve","curve":{"guide":"g","samples":2,"x":"=0","y":"=1/(length-16777216)"},"opacity":0}
+        ]),
+        64,
+        10,
+        1.,
+    );
+    s.validate_frames(base).unwrap();
+    let mut r = Renderer::new(&s, base).unwrap();
+    let f = r.frame(0).unwrap();
+    assert!(lit(f, 1, 10) && lit(f, 11, 10));
+}
