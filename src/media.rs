@@ -177,14 +177,24 @@ impl Decoder {
     }
 
     pub fn frame(&mut self, index: u32) -> Result<&[u8]> {
-        if self.index.is_some_and(|current| index < current) {
+        // Large jumps seek on the original clip clock. If the target lies past
+        // EOF, replay from trim to recover the last displayable frame.
+        let jump = index.saturating_sub(self.index.unwrap_or(0)) > self.fps * 2 && !self.exhausted;
+        if jump || self.index.is_some_and(|current| index < current) {
             self.process = None;
             self.index = None;
             self.exhausted = false;
         }
-
         if self.process.is_none() && !self.exhausted {
-            self.process = Some(self.start()?);
+            if index > self.fps * 2 {
+                let mut process = self.start(index)?;
+                if process.read_frame(&mut self.pixels)? {
+                    self.index = Some(index);
+                    self.process = Some(process);
+                    return Ok(&self.pixels);
+                }
+            }
+            self.process = Some(self.start(0)?);
         }
         while !self.exhausted && self.index.is_none_or(|current| current < index) {
             let process = self.process.as_mut().context("FFmpeg decoder is missing")?;
@@ -211,20 +221,21 @@ impl Decoder {
         Ok(&self.pixels)
     }
 
-    fn start(&self) -> Result<DecoderProcess> {
+    fn start(&self, index: u32) -> Result<DecoderProcess> {
+        let target = self.trim + f64::from(index) / f64::from(self.fps);
         let mut command = ffmpeg();
         // Some inputs round seeks to whole frames. Seek early, keeping the original
         // timestamps, then shift by the trim in a time base divisible by the scene fps.
-        if self.trim > 1.0 {
-            command.arg("-ss").arg(seconds(self.trim - 1.0)).args([
+        if target > 1.0 {
+            command.arg("-ss").arg(seconds(target - 1.0)).args([
                 "-noaccurate_seek",
                 "-copyts",
                 "-start_at_zero",
             ]);
         }
-        let offset = if self.trim > 0.0 {
+        let offset = if target > 0.0 {
             format!(
-                "settb=1/{},setpts=PTS-round({}/TB),",
+                "settb=1/{},setpts=PTS-round({}/TB)-{index}*1000000,",
                 self.fps * 1_000_000,
                 seconds(self.trim)
             )
