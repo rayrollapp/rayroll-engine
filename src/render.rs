@@ -2,7 +2,7 @@ use crate::{
     core::{Backend, rgba_info},
     layout,
     media::Decoder,
-    paths::{Geometry, Route},
+    paths::{Geometry, Measured, Route},
     scene::{Blend, Effect, Kind, Node, Sample, Scene, inner_size},
     validation::MAX_PIXELS,
 };
@@ -29,18 +29,26 @@ pub struct Renderer<'a> {
 pub(crate) struct Drawing<'a> {
     scene: &'a Scene,
     fonts: FontCollection,
-    layers: Vec<Layer<'a>>,
+    layers: Vec<Layer>,
+    base: PathBuf,
+    manager: FontMgr,
+    first: usize,
+    checking: bool,
 }
 
-struct Layer<'a> {
-    node: &'a Node,
-    mask: Vec<Layer<'a>>,
+struct Layer {
+    source_index: usize,
+    node: Node,
+    mask: Vec<Layer>,
     route: Option<Route>,
-    content: Content<'a>,
+    chain: Option<Box<crate::physics::Chain>>,
+    texture: Option<sk::Shader>,
+    field: Option<sk::ImageFilter>,
+    content: Content,
 }
 
-enum Content<'a> {
-    Group(Vec<Layer<'a>>),
+enum Content {
+    Group(Vec<Layer>),
     Shape(Option<Geometry>),
     Text(Option<TextCache>),
     Image(sk::Image),
@@ -60,34 +68,181 @@ struct TextCache {
 }
 
 impl<'a> Drawing<'a> {
-    pub fn new(scene: &'a Scene, base: &Path) -> Result<Self> {
-        scene.validate(base)?;
+    fn empty(scene: &'a Scene, base: &Path, checking: bool) -> Self {
         let manager = FontMgr::new();
         let mut fonts = FontCollection::new();
         fonts.set_default_font_manager(manager.clone(), None);
-        let layers = prepare(
-            &scene.nodes,
-            base,
-            &manager,
-            &mut HashMap::new(),
-            (scene.width, scene.height),
-        )?;
-        Ok(Self {
+        Self {
             scene,
             fonts,
-            layers,
-        })
+            manager,
+            base: base.into(),
+            layers: vec![],
+            first: 0,
+            checking,
+        }
+    }
+    pub fn new(scene: &'a Scene, base: &Path) -> Result<Self> {
+        let mut drawing = Self::empty(scene, base, false);
+        if scene.plan.is_some() {
+            for i in scene.shots() {
+                drawing.shot(i)?;
+            }
+        } else {
+            scene.validate(base)?;
+            drawing.layers = drawing.prepare(scene.nodes.clone(), &mut HashMap::new(), false)?;
+        }
+        Ok(drawing)
+    }
+
+    fn prepare(
+        &self,
+        nodes: Vec<Node>,
+        images: &mut HashMap<PathBuf, sk::Image>,
+        prune: bool,
+    ) -> Result<Vec<Layer>> {
+        let base = &self.base;
+        let fonts = &self.manager;
+        let canvas_size = (self.scene.width, self.scene.height);
+        // Only prune independent free-layout siblings during geometry validation.
+        // Keep the indices from the authored list for error reporting.
+        let guides = prune.then(|| {
+            nodes
+                .iter()
+                .filter_map(Node::guide)
+                .map(str::to_owned)
+                .collect::<std::collections::HashSet<_>>()
+        });
+        nodes
+            .into_iter()
+            .enumerate()
+            .filter(|(_, n)| {
+                guides.as_ref().is_none_or(|ids| {
+                    n.needs_geometry_pass() || n.id.as_ref().is_some_and(|id| ids.contains(id))
+                })
+            })
+            .map(|(i, mut node)| {
+                let content = match node.kind {
+                    Kind::Group => {
+                        let independent =
+                            prune && !node.tilted() && node.layout == crate::scene::Layout::Free;
+                        Content::Group(self.prepare(
+                            std::mem::take(&mut node.children),
+                            images,
+                            independent,
+                        )?)
+                    }
+                    Kind::Text => Content::Text(None),
+                    Kind::Path => Content::Shape(Some(
+                        Geometry::new(
+                            node.local_path()
+                                .with_context(|| format!("path node {i}"))?,
+                            node.morph.as_ref(),
+                            node.reveal.as_ref(),
+                            1.,
+                        )
+                        .with_context(|| format!("path node {i}"))?,
+                    )),
+                    Kind::Rectangle | Kind::Ellipse | Kind::Curve => Content::Shape(None),
+                    Kind::Image | Kind::Video | Kind::Svg if self.checking => Content::Shape(None),
+                    Kind::Video => {
+                        // Validate the fixed decode allocation before starting any export.
+                        let (w, h) = (canvas_size.0 as f32, canvas_size.1 as f32);
+                        let w = node.width.as_ref().map_or(w, |v| v.maximum(w));
+                        let h = node.height.as_ref().map_or(h, |v| v.maximum(h));
+                        let (w, h) = (w.round().max(1.) as u32, h.round().max(1.) as u32);
+                        ensure!(
+                            u64::from(w) * u64::from(h) <= u64::from(MAX_PIXELS),
+                            "video too large at node {i}"
+                        );
+                        Content::Video {
+                            path: node.media_path(base)?,
+                            size: (w, h),
+                            decoder: None,
+                        }
+                    }
+                    Kind::Image => {
+                        let path = node.media_path(base)?;
+                        if !images.contains_key(&path) {
+                            let bytes = fs::read(&path)?;
+                            let image = sk::Image::from_encoded(sk::Data::new_copy(&bytes))
+                                .with_context(|| format!("invalid image {}", path.display()))?;
+                            images.insert(path.clone(), image);
+                        }
+                        Content::Image(images[&path].clone())
+                    }
+                    Kind::Svg => {
+                        let path = node.media_path(base)?;
+                        Content::Svg(
+                            crate::svg::Document::new(
+                                &fs::read(&path)?,
+                                fonts,
+                                &node.elements,
+                                canvas_size,
+                            )
+                            .with_context(|| format!("SVG {}", path.display()))?,
+                        )
+                    }
+                };
+                let route = Route::prepare(node.motion_path.as_ref(), 1.)
+                    .with_context(|| format!("motion_path at node {i}"))?;
+                let mask = if let Some(m) = node.mask.take() {
+                    self.prepare(vec![*m], images, false)?
+                } else {
+                    Vec::new()
+                };
+                Ok(Layer {
+                    source_index: i,
+                    texture: node.texture.as_ref().map(|n| n.shader()).transpose()?,
+                    field: node.displacement.as_ref().map(|d| d.field()).transpose()?,
+                    node,
+                    mask,
+                    content,
+                    route,
+                    chain: None,
+                })
+            })
+            .collect()
+    }
+    fn shot(&self, i: usize) -> Result<Layer> {
+        let root = self.scene.shot(i, &self.base, false)?;
+        Ok(self
+            .prepare(vec![root], &mut HashMap::new(), false)
+            .with_context(|| format!("sequence[{i}]"))?
+            .remove(0))
     }
 
     pub fn draw(&mut self, canvas: &Canvas, index: u32) -> Result<()> {
         let s = self.scene;
         let clock = s.clock(index as f64 / s.fps as f64);
+        if s.plan.is_some() {
+            let range = s.active(clock);
+            if self.first != range.start || self.layers.len() != range.len() {
+                let mut old = std::mem::take(&mut self.layers);
+                // Pop in reverse to reuse the overlap, including after a backwards seek.
+                for i in range.clone().rev() {
+                    let layer = if i >= self.first && i - self.first < old.len() {
+                        old.remove(i - self.first)
+                    } else {
+                        self.shot(i)?
+                    };
+                    self.layers.push(layer);
+                }
+                self.layers.reverse();
+                self.first = range.start;
+            }
+        }
         canvas.clear(s.background.sample(clock)?);
+        self.draw_layers(canvas, clock)
+    }
+    fn draw_layers(&mut self, canvas: &Canvas, clock: Sample) -> Result<()> {
+        let s = self.scene;
         let frame = Frame {
             canvas,
             fonts: &self.fonts,
             fps: s.fps,
             focal: s.focal_distance,
+            checking: self.checking,
         };
         frame.draw(
             &mut self.layers,
@@ -97,6 +252,25 @@ impl<'a> Drawing<'a> {
             s.duration,
         )
     }
+}
+
+// Reuse actual layout and transforms without allocating pixels, opening media or encoding.
+pub(crate) fn check_geometry(
+    scene: &Scene,
+    base: &Path,
+    nodes: &[Node],
+    frames: impl Iterator<Item = u32>,
+) -> Result<()> {
+    let mut drawing = Drawing::empty(scene, base, true);
+    drawing.layers = drawing.prepare(nodes.to_vec(), &mut HashMap::new(), true)?;
+    let mut surface = sk::surfaces::null((scene.width as i32, scene.height as i32))
+        .context("geometry check surface")?;
+    for i in frames {
+        drawing
+            .draw_layers(surface.canvas(), scene.clock(i as f64 / scene.fps as f64))
+            .with_context(|| format!("frame {i}"))?;
+    }
+    Ok(())
 }
 
 impl<'a> Renderer<'a> {
@@ -175,94 +349,12 @@ impl<'a> Renderer<'a> {
     }
 }
 
-fn prepare<'a>(
-    nodes: &'a [Node],
-    base: &Path,
-    fonts: &FontMgr,
-    images: &mut HashMap<PathBuf, sk::Image>,
-    canvas_size: (u32, u32),
-) -> Result<Vec<Layer<'a>>> {
-    nodes
-        .iter()
-        .enumerate()
-        .map(|(i, node)| {
-            let content = match node.kind {
-                Kind::Group => {
-                    Content::Group(prepare(&node.children, base, fonts, images, canvas_size)?)
-                }
-                Kind::Text => Content::Text(None),
-                Kind::Path => Content::Shape(Some(
-                    Geometry::new(
-                        node.local_path()
-                            .with_context(|| format!("path node {i}"))?,
-                        node.morph.as_ref(),
-                        node.reveal.as_ref(),
-                        1.,
-                    )
-                    .with_context(|| format!("path node {i}"))?,
-                )),
-                Kind::Rectangle | Kind::Ellipse => Content::Shape(None),
-                Kind::Video => {
-                    // Validate the fixed decode allocation before starting any export.
-                    let (w, h) = (canvas_size.0 as f32, canvas_size.1 as f32);
-                    let w = node.width.as_ref().map_or(w, |v| v.maximum(w));
-                    let h = node.height.as_ref().map_or(h, |v| v.maximum(h));
-                    let (w, h) = (w.round().max(1.) as u32, h.round().max(1.) as u32);
-                    ensure!(
-                        u64::from(w) * u64::from(h) <= u64::from(MAX_PIXELS),
-                        "video too large at node {i}"
-                    );
-                    Content::Video {
-                        path: node.media_path(base)?,
-                        size: (w, h),
-                        decoder: None,
-                    }
-                }
-                Kind::Image => {
-                    let path = node.media_path(base)?;
-                    if !images.contains_key(&path) {
-                        let bytes = fs::read(&path)?;
-                        let image = sk::Image::from_encoded(sk::Data::new_copy(&bytes))
-                            .with_context(|| format!("invalid image {}", path.display()))?;
-                        images.insert(path.clone(), image);
-                    }
-                    Content::Image(images[&path].clone())
-                }
-                Kind::Svg => {
-                    let path = node.media_path(base)?;
-                    Content::Svg(
-                        crate::svg::Document::new(
-                            &fs::read(&path)?,
-                            fonts,
-                            &node.elements,
-                            canvas_size,
-                        )
-                        .with_context(|| format!("SVG {}", path.display()))?,
-                    )
-                }
-            };
-            let route = Route::prepare(node.motion_path.as_ref(), 1.)
-                .with_context(|| format!("motion_path at node {i}"))?;
-            let mask = if let Some(m) = node.mask.as_deref() {
-                prepare(std::slice::from_ref(m), base, fonts, images, canvas_size)?
-            } else {
-                Vec::new()
-            };
-            Ok(Layer {
-                node,
-                mask,
-                content,
-                route,
-            })
-        })
-        .collect()
-}
-
 struct Frame<'a> {
     canvas: &'a Canvas,
     fonts: &'a FontCollection,
     fps: u32,
     focal: f32,
+    checking: bool,
 }
 
 impl Frame<'_> {
@@ -275,41 +367,103 @@ impl Frame<'_> {
         duration: f64,
     ) -> Result<()> {
         let available = inner_size(size, parent.map_or(0., |p| p.padding));
+        let mut guides = HashMap::new();
         let mut active = Vec::new();
         let mut items = Vec::new();
         for (i, layer) in layers.iter_mut().enumerate() {
-            let n = layer.node;
-            let Some((t, d)) = n.local_sample(time, duration) else {
+            let Some((t, d)) = layer.node.local_sample(time, duration) else {
                 layer.release_video();
                 continue;
             };
-            n.check_dynamic(t).with_context(|| format!("node {i}"))?;
-            let (mut w, mut h) = n.size_with(available, |v| v.sample(t));
-            if let Content::Text(cache) = &mut layer.content {
-                let size = n.font_size.sample(t).max(0.01);
-                let paragraph = paragraph(cache, n, self.fonts, w, size, n.fill.sample(t)?);
-                if n.width.is_none() {
-                    w = paragraph.longest_line().ceil().min(w);
+            let n = &layer.node;
+            n.check_dynamic(t)
+                .with_context(|| format!("node {}", layer.source_index))?;
+            let (w, h) = self.measure(layer, available, t)?;
+            let n = &layer.node;
+            if let Some(target) = n.guide() {
+                if !guides.contains_key(target) {
+                    guides.insert(target.to_owned(), None);
                 }
-                if n.height.is_none() {
-                    h = paragraph.height();
+                active.push((
+                    i,
+                    t,
+                    d,
+                    Some(Rect::from_xywh(n.x.sample(t), n.y.sample(t), w, h)),
+                    None,
+                ));
+            } else {
+                active.push((i, t, d, None, None));
+                items.push((n, t, w, h));
+            }
+        }
+        let mut bounds = layout::arrange(parent, size.0, size.1, &items)?.into_iter();
+        // Measure in parent space before drawing any siblings, regardless of z order.
+        for (i, t, _, rect, _) in &mut active {
+            if rect.is_none() {
+                *rect = bounds.next();
+            }
+            let layer = &mut layers[*i];
+            if layer.node.curve.as_ref().is_some_and(|c| c.guide.is_none()) {
+                layer
+                    .update_curve(*t, None)
+                    .with_context(|| format!("node {}", layer.source_index))?;
+            }
+            let n = &layer.node;
+            if let Some(slot) = n.id.as_ref().and_then(|id| guides.get_mut(id))
+                && let Some(r) = rect.filter(|r| !r.is_empty())
+                && n.scale.sample(*t) > 0.
+                && let Content::Shape(Some(path)) = &layer.content
+            {
+                let matrix = self.matrix(layer, r, *t, None)?;
+                let guide = path.full_path(*t)?.with_transform(&matrix);
+                let resolution = self
+                    .canvas
+                    .local_to_device_as_3x3()
+                    .max_scale()
+                    .clamp(1., 1024.);
+                let measured = Measured::measure(&guide, resolution)
+                    .with_context(|| format!("guide node {}", layer.source_index))?;
+                if !measured.is_empty() {
+                    *slot = Some(measured);
                 }
             }
-            active.push((i, d));
-            items.push((n, t, w, h));
         }
-        let bounds = layout::arrange(parent, size.0, size.1, &items)?;
-        for (((i, d), (n, t, _, _)), rect) in active.into_iter().zip(items).zip(bounds) {
+        if !guides.is_empty() {
+            for (i, t, _, rect, follow) in &mut active {
+                let Some(_) = rect.filter(|r| !r.is_empty()) else {
+                    continue;
+                };
+                let layer = &mut layers[*i];
+                if let Some(target) = layer.node.guide() {
+                    let Some(Some(guide)) = guides.get(target) else {
+                        layer.release_video();
+                        *rect = None;
+                        continue;
+                    };
+                    if let Some(link) = &layer.node.follow {
+                        *follow = Some(guide.at(link.progress.unit_sample(*t)?, link.orient)?);
+                    } else {
+                        layer
+                            .update_curve(*t, Some(guide))
+                            .with_context(|| format!("node {}", layer.source_index))?;
+                    }
+                }
+            }
+        }
+        for (i, t, d, rect, follow) in active {
+            let layer = &mut layers[i];
+            let Some(rect) = rect else { continue };
             if rect.is_empty() {
                 continue;
             }
             let saved = self.canvas.save();
-            let result = self.paint(&mut layers[i], rect, t, d);
+            let result = self.paint(layer, rect, t, d, follow);
             self.canvas.restore_to_count(saved);
             result.with_context(|| {
                 format!(
-                    "node {i} ({}) at {:.4}s",
-                    n.id.as_deref().unwrap_or("unnamed"),
+                    "node {} ({}) at {:.4}s",
+                    layer.source_index,
+                    layer.node.id.as_deref().unwrap_or("unnamed"),
                     t.seconds
                 )
             })?;
@@ -317,17 +471,54 @@ impl Frame<'_> {
         Ok(())
     }
 
-    fn paint(&self, layer: &mut Layer, rect: Rect, t: Sample, d: f64) -> Result<()> {
-        let n = layer.node;
+    fn measure(&self, layer: &mut Layer, available: (f32, f32), t: Sample) -> Result<(f32, f32)> {
+        let n = &layer.node;
+        let (mut w, mut h) = n.size_with(available, |v| v.sample(t));
+        if let Content::Text(cache) = &mut layer.content {
+            let size = n.font_size.sample(t).max(0.01);
+            let paragraph = paragraph(cache, n, self.fonts, w, size, n.fill.sample(t)?);
+            if n.width.is_none() {
+                w = paragraph.longest_line().ceil().min(w);
+            }
+            if n.height.is_none() {
+                h = paragraph.height();
+            }
+        }
+        Ok((w, h))
+    }
+    fn matrix(
+        &self,
+        layer: &Layer,
+        r: Rect,
+        t: Sample,
+        follow: Option<(sk::Point, f32)>,
+    ) -> Result<sk::Matrix> {
+        let canvas = sk::canvas::AutoCanvasRestore::guard(self.canvas, true);
+        canvas.reset_matrix();
+        self.place(layer, r, t, follow, true)?;
+        Ok(canvas.local_to_device_as_3x3())
+    }
+    fn place(
+        &self,
+        layer: &Layer,
+        rect: Rect,
+        t: Sample,
+        follow: Option<(sk::Point, f32)>,
+        measuring: bool,
+    ) -> Result<(f32, f32, Option<Rect>)> {
+        let n = &layer.node;
         let c = self.canvas;
         let (w, h) = (rect.width(), rect.height());
-        let bounds = Rect::from_wh(w, h);
         c.translate((rect.left, rect.top));
+        if let Some(b) = &n.ballistic {
+            c.translate(b.offset(t)?);
+        }
         let mut opacity = n.opacity.sample(t).clamp(0., 1.);
         let mut wipe = 1_f32;
-        for (transition, elapsed, sign) in
-            [(&n.enter, t.seconds, 1.), (&n.exit, d - t.seconds, -1.)]
-        {
+        for (transition, elapsed, sign) in [
+            (&n.enter, t.seconds, 1.),
+            (&n.exit, t.duration - t.seconds, -1.),
+        ] {
             if let Some(tr) = transition {
                 let fraction = (elapsed / tr.duration).clamp(0., 1.) as f32;
                 let offset = sign * (1. - fraction);
@@ -346,8 +537,8 @@ impl Frame<'_> {
         }
         // A spring may undershoot zero. A negative scale would mirror the layer.
         let scale = n.scale.sample(t).max(0.);
-        if opacity == 0. || scale == 0. {
-            return Ok(());
+        if scale == 0. || (!measuring && !self.checking && opacity == 0.) {
+            return Ok((0., wipe, None));
         }
         let path = match &layer.content {
             Content::Shape(Some(path)) => Some(path.bounds()),
@@ -356,7 +547,9 @@ impl Frame<'_> {
         let plane = n.anchor_box((w, h), path);
         let ax = plane.left + n.anchor_x * plane.width();
         let ay = plane.top + n.anchor_y * plane.height();
-        let (position, angle) = if let Some(route) = &layer.route {
+        let (position, angle) = if let Some(p) = follow {
+            p
+        } else if let Some(route) = &layer.route {
             route.sample(t)?
         } else {
             (sk::Point::new(ax, ay), 0.)
@@ -369,32 +562,68 @@ impl Frame<'_> {
         c.scale((scale, scale)).translate((-ax, -ay));
         // A child can extend beyond its tilted parent, even with no local tilt.
         let m = c.local_to_device_as_3x3();
+        ensure!(m.is_finite(), "nonfinite transform");
         if m.has_perspective() {
             let nearest = m[8]
                 + (m.persp_x() * plane.left).min(m.persp_x() * plane.right)
                 + (m.persp_y() * plane.top).min(m.persp_y() * plane.bottom);
-            ensure!(
-                m.is_finite() && nearest > 0.,
-                "nested projection crosses the camera plane"
-            );
+            ensure!(nearest > 0., "nested projection crosses the camera plane");
         }
+        Ok((opacity, wipe, path))
+    }
+    fn paint(
+        &self,
+        layer: &mut Layer,
+        rect: Rect,
+        t: Sample,
+        d: f64,
+        follow: Option<(sk::Point, f32)>,
+    ) -> Result<()> {
+        let (opacity, wipe, path) = self.place(layer, rect, t, follow, false)?;
+        if opacity == 0. && (!self.checking || layer.node.scale.sample(t) <= 0.) {
+            return Ok(());
+        }
+        let n = &layer.node;
+        let c = self.canvas;
+        let (w, h) = (rect.width(), rect.height());
+        if self.checking {
+            if let Content::Group(children) = &mut layer.content {
+                self.draw(children, Some(n), (w, h), t, d)?;
+            }
+            if !layer.mask.is_empty() {
+                self.draw(&mut layer.mask, None, (w, h), t, d)?;
+            }
+            return Ok(());
+        }
+        let bounds = Rect::from_wh(w, h);
+        let m = c.local_to_device_as_3x3();
         if n.clip || wipe < 1. {
             c.clip_rect(Rect::from_wh(w * wipe, h), None, true);
         }
         let blur = n.blur.sample(t).max(0.);
-        if opacity < 1. || blur > 0. || !layer.mask.is_empty() || n.blend != Blend::Normal {
+        let displacement = match (&n.displacement, &layer.field) {
+            (Some(d), Some(field)) => d.filter(t, field)?,
+            _ => None,
+        };
+        let isolated = displacement.is_some()
+            || blur > 0.
+            || !layer.mask.is_empty()
+            || n.blend != Blend::Normal;
+        if opacity < 1. || isolated {
             let mut p = Paint::default();
             p.set_alpha_f(opacity).set_blend_mode(n.blend.skia());
+            let mut filter = displacement;
             if blur > 0. {
-                p.set_image_filter(sk::image_filters::blur((blur, blur), None, None, None));
+                filter = sk::image_filters::blur((blur, blur), None, filter, None);
             }
+            p.set_image_filter(filter);
             c.save_layer(&sk::canvas::SaveLayerRec::default().paint(&p));
         }
         match &mut layer.content {
             Content::Group(children) => self.draw(children, Some(n), (w, h), t, d)?,
             Content::Shape(path) => {
                 let sampled = path.as_ref().map(|path| path.sample(t)).transpose()?;
-                shape(c, n, sampled.as_ref(), bounds, t)?;
+                shape(c, n, sampled.as_ref(), bounds, t, layer.texture.as_ref())?;
             }
             Content::Text(Some(text)) => text.paragraph.paint(c, (0., 0.)),
             Content::Text(None) => {}
@@ -429,7 +658,17 @@ impl Frame<'_> {
     }
 }
 
-impl Layer<'_> {
+impl Layer {
+    fn update_curve(&mut self, t: Sample, guide: Option<&Measured>) -> Result<()> {
+        if let Some(curve) = &self.node.curve
+            && let Content::Shape(geometry) = &mut self.content
+            && (guide.is_some() || curve.rope.is_some() || curve.timed() || geometry.is_none())
+        {
+            let path = curve.path(t, guide, &mut self.chain)?;
+            *geometry = Some(Geometry::new(path, None, self.node.reveal.as_ref(), 1.)?);
+        }
+        Ok(())
+    }
     fn release_video(&mut self) {
         self.mask.iter_mut().for_each(Self::release_video);
         match &mut self.content {
@@ -486,13 +725,30 @@ fn paragraph<'a>(
     &cache.as_ref().unwrap().paragraph
 }
 
-fn shape(c: &Canvas, n: &Node, path: Option<&sk::Path>, bounds: Rect, t: Sample) -> Result<()> {
+fn shape(
+    c: &Canvas,
+    n: &Node,
+    path: Option<&sk::Path>,
+    bounds: Rect,
+    t: Sample,
+    texture: Option<&sk::Shader>,
+) -> Result<()> {
     let mut paint = Paint::default();
     paint.set_anti_alias(true).set_color(n.fill.sample(t)?);
     if let Some(g) = &n.gradient {
         paint
             .set_color(Color::WHITE)
             .set_shader(g.shader(bounds, t)?);
+    }
+    if let Some(texture) = texture {
+        let base = paint
+            .shader()
+            .unwrap_or_else(|| sk::shaders::color(paint.color()));
+        paint.set_color(Color::WHITE).set_shader(sk::shaders::blend(
+            sk::BlendMode::DstIn,
+            base,
+            texture.clone(),
+        ));
     }
     let draw = |p: &Paint| {
         if let Some(path) = path {
@@ -510,7 +766,9 @@ fn shape(c: &Canvas, n: &Node, path: Option<&sk::Path>, bounds: Rect, t: Sample)
             .set_shader(None)
             .set_color(stroke.sample(t)?)
             .set_style(sk::PaintStyle::Stroke)
-            .set_stroke_width(n.stroke_width);
+            .set_stroke_cap(n.stroke_cap.skia())
+            .set_stroke_join(n.stroke_join.skia())
+            .set_stroke_width(n.stroke_width.sample(t).max(0.));
         draw(&paint);
     }
     Ok(())
