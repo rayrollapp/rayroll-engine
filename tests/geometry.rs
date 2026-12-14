@@ -107,3 +107,24 @@ fn fractional_ticks_track_pins_and_leave_whole_ticks_unchanged() {
         whole
     );
 }
+
+#[test]
+fn only_consumed_guides_are_measured_in_parent_space() {
+    let base = Path::new(".");
+    let guide = json!({"id":"g","kind":"path","path":"M0 0H100","x":16777200});
+    let follower =
+        json!({"kind":"rectangle","width":4,"height":4,"follow":{"target":"g","progress":1}});
+    for consumer in [
+        follower.clone(),
+        json!({"kind":"curve","curve":{"guide":"g","samples":2,"x":"=0","y":"=0"}}),
+    ] {
+        let s = scene(json!([guide, consumer]), 64, 10, 1.);
+        let err = s.validate_frames(base).unwrap_err();
+        assert!(format!("{err:#}").contains("coordinate range"));
+    }
+    let mut late = follower;
+    late["start"] = json!(0.5);
+    let mut s = scene(json!([guide, late]), 64, 10, 1.);
+    s.select(0., 0.5).unwrap();
+    s.validate_frames(base).unwrap();
+}
