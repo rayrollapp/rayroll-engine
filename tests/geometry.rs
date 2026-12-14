@@ -171,3 +171,19 @@ fn last_short_contour_survives_long_first_contour() {
     let f = r.frame(0).unwrap();
     assert!(lit(f, 1, 10) && lit(f, 11, 10));
 }
+
+#[test]
+fn partial_reveal_keeps_short_contours_and_full_reveal_includes_last() {
+    let s = scene(
+        json!([{"kind":"path","path":"M0 0H16777216 M10 8h1 M10 22h1 M10 36h1 M10 50h1",
+        "stroke":"#ffffff","stroke_width":4,"stroke_cap":"round","fill":"#00000000",
+        "reveal":[{"time":0,"value":0.99999994},{"time":0.1,"value":1}]}]),
+        64,
+        10,
+        1.,
+    );
+    let mut r = Renderer::new(&s, Path::new(".")).unwrap();
+    let f = r.frame(0).unwrap();
+    assert!(lit(f, 10, 8) && lit(f, 10, 36) && !lit(f, 10, 50));
+    assert!(lit(r.frame(1).unwrap(), 10, 50));
+}
