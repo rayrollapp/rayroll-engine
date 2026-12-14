@@ -187,3 +187,26 @@ fn partial_reveal_keeps_short_contours_and_full_reveal_includes_last() {
     assert!(lit(f, 10, 8) && lit(f, 10, 36) && !lit(f, 10, 50));
     assert!(lit(r.frame(1).unwrap(), 10, 50));
 }
+
+#[test]
+fn follow_validates_rope_substeps_and_preserves_node_indices() {
+    let mut c = cord("=10*u+1/(1-120*time)");
+    c["follow"] = json!({"target":"g","progress":0.5});
+    let s = scene(
+        json!([{"kind":"rectangle"},c,{"kind":"path","id":"g","path":"M0 0H10"}]),
+        64,
+        30,
+        1.,
+    );
+    let msg = format!("{:#}", s.validate_frames(Path::new(".")).unwrap_err());
+    assert!(
+        msg.contains("frame 1: node 1") && msg.contains("invalid curve point"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn fractional_sample_never_reads_a_future_pin() {
+    let s = scene(json!([cord("=10*u+1/(1-120*time)")]), 64, 240, 0.008);
+    s.validate_frames(Path::new(".")).unwrap();
+}
