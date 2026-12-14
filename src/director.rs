@@ -103,8 +103,10 @@ impl Compiled {
 
 // One pass only: strings supplied as parameters are data, never new expressions.
 fn substitute(value: &mut Value, params: &Params) -> Result<()> {
-    match value {
-        Value::String(s) if s.contains("${") => {
+    walk(value, "", &|_, value| {
+        if let Value::String(s) = value
+            && s.contains("${")
+        {
             let mut rest = s.as_str();
             let mut result = String::new();
             while let Some((prefix, tail)) = rest.split_once("${") {
@@ -127,19 +129,21 @@ fn substitute(value: &mut Value, params: &Params) -> Result<()> {
             result.push_str(rest);
             *s = result;
         }
-        Value::Array(items) => {
-            for item in items {
-                substitute(item, params)?;
-            }
-        }
-        Value::Object(fields) => {
-            for item in fields.values_mut() {
-                substitute(item, params)?;
-            }
-        }
-        _ => {}
+        Ok(())
+    })
+}
+
+pub(crate) fn walk(
+    v: &mut Value,
+    key: &str,
+    f: &dyn Fn(&str, &mut Value) -> Result<()>,
+) -> Result<()> {
+    match v {
+        Value::String(_) => f(key, v),
+        Value::Array(a) => a.iter_mut().try_for_each(|v| walk(v, key, f)),
+        Value::Object(o) => o.iter_mut().try_for_each(|(k, v)| walk(v, k, f)),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn transition(spec: Value, library: &Library) -> Result<Transition> {
