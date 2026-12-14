@@ -34,6 +34,8 @@ enum { MaxFramesInFlight = 3 };
     CVMetalTextureCacheRef cache;
     VeloraFrame *current;
     NSMutableArray<VeloraFrame *> *pending;
+    size_t width, height;
+    NSDictionary *pixelAttributes;
     int fps;
     NSString *error;
 }
@@ -95,21 +97,23 @@ const char *vel_start(void *ptr, const char *path, int width, int height, int fp
         };
         t->input = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:settings];
         t->input.mediaTimeScale = fps * 1000;
-        NSDictionary *attributes = @{
-            (id)kCVPixelBufferWidthKey: @(width), (id)kCVPixelBufferHeightKey: @(height),
-            (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+        // Allocate IOSurfaces directly. The writer-owned pool can trap in
+        // CVPixelBufferPoolCreatePixelBuffer during repeated segment exports.
+        t->width = width;
+        t->height = height;
+        t->pixelAttributes = @{
             (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
             (id)kCVPixelBufferMetalCompatibilityKey: @YES
         };
         t->adaptor = [[AVAssetWriterInputPixelBufferAdaptor alloc] initWithAssetWriterInput:t->input
-                                                        sourcePixelBufferAttributes:attributes];
+                                                        sourcePixelBufferAttributes:nil];
         if (![t->writer canAddInput:t->input]) return failure(t, @"Unsupported H.264 settings");
         [t->writer addInput:t->input];
         if (![t->writer startWriting]) return failure(t, @"Cannot start VideoToolbox");
         [t->writer startSessionAtSourceTime:kCMTimeZero];
-        if (!t->adaptor.pixelBufferPool ||
+        if (!t->adaptor ||
             CVMetalTextureCacheCreate(NULL, NULL, t->device, NULL, &t->cache) != kCVReturnSuccess)
-            return failure(t, @"Cannot create shared Metal buffer pool");
+            return failure(t, @"Cannot create Metal texture cache");
         return NULL;
     } @catch (NSException *ex) { return failure(t, ex.reason); }
 }
@@ -139,17 +143,11 @@ const char *vel_texture(void *ptr, void **result) {
     @try {
         VeloraFrame *frame = [VeloraFrame new];
         frame->ready = dispatch_semaphore_create(0);
-        for (;;) {
-            CVPixelBufferPoolRef pool = t->adaptor.pixelBufferPool;
-            if (!pool || t->writer.status != AVAssetWriterStatusWriting)
-                return failure(t, @"VideoToolbox buffer pool unavailable");
-            if (CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &frame->pixels) == kCVReturnSuccess)
-                break;
-            // A small pool may need one of our queued buffers before it can grow.
-            if (!t->pending.count) return failure(t, @"Cannot allocate shared frame");
-            const char *error = drain_oldest(t);
-            if (error) return error;
-        }
+        if (t->writer.status != AVAssetWriterStatusWriting)
+            return failure(t, @"VideoToolbox writer unavailable");
+        if (CVPixelBufferCreate(NULL, t->width, t->height, kCVPixelFormatType_32BGRA,
+                (__bridge CFDictionaryRef)t->pixelAttributes, &frame->pixels) != kCVReturnSuccess)
+            return failure(t, @"Cannot allocate shared frame");
         NSDictionary *options = @{
             (id)kCVMetalTextureUsage: @(MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead)
         };
