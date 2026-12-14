@@ -48,6 +48,7 @@ pub fn validate_audio(audio: &Audio, base: &Path, total: f64) -> Result<()> {
 pub struct Encoder {
     process: MediaProcess,
     temporary: TemporaryOutput,
+    _mix: Option<TemporaryOutput>,
     output: PathBuf,
     frame_bytes: usize,
     frames: u32,
@@ -70,7 +71,7 @@ impl Encoder {
             .arg(fps.to_string())
             .args(["-i", "pipe:0"]);
 
-        add_audio(&mut command, base, scene)?;
+        let mix = add_audio(&mut command, base, scene, output)?;
         let temporary = TemporaryOutput::new(output)?;
         // Encoder::finish checks the count and closes stdin. A separate -frames:v
         // limit stops FFmpeg 5 before it finishes draining the audio filters.
@@ -84,6 +85,7 @@ impl Encoder {
         Ok(Self {
             process: MediaProcess::spawn(&mut command, "encode video")?,
             temporary,
+            _mix: mix,
             output: output.to_owned(),
             frame_bytes,
             frames,
@@ -470,49 +472,134 @@ impl Clip {
     }
 }
 
-fn add_audio(command: &mut Command, base: &Path, scene: &crate::Scene) -> Result<()> {
-    let audio = &scene.audio;
-    let mut filters = String::new();
-    let mut mix_inputs = String::new();
-    for (index, track) in audio.iter().enumerate() {
-        let path = local_file(&base.join(&track.src))?;
-        let end = track.duration.map_or(scene.duration, |span| {
-            (track.start + span).min(scene.duration)
-        });
-        if track.trim > 0.0 {
-            command.arg("-ss").arg(seconds(track.trim));
+// Mix one source at a time into a seekable float buffer. Late cues need
+// no in-memory silence and the command line never grows with track count.
+fn mix(clips: &[Clip], total: u64, output: &Path) -> Result<TemporaryOutput> {
+    use std::io::{Seek, SeekFrom};
+    let temp = TemporaryOutput::new(output)?;
+    let mut file = OpenOptions::new().read(true).write(true).open(&temp.0)?;
+    file.set_len(total * 8)?;
+    let mut buffer = Vec::with_capacity(65536);
+    let mut previous = vec![0u8; 65536];
+    for clip in clips {
+        let mut cmd = ffmpeg();
+        let filter = clip.input(&mut cmd);
+        cmd.args([
+            "-map", "0:a:0", "-vn", "-af", &filter, "-f", "f32le", "pipe:1",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+        let mut process = MediaProcess::spawn(&mut cmd, "mix audio")?;
+        let mut pipe = BufReader::new(process.child.stdout.take().context("missing audio pipe")?);
+        file.seek(SeekFrom::Start(clip.delay * 8))?;
+        loop {
+            buffer.clear();
+            let n = pipe.by_ref().take(65536).read_to_end(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            ensure!(n % 8 == 0, "incomplete stereo sample");
+            file.read_exact(&mut previous[..n])?;
+            file.seek_relative(-(n as i64))?;
+            for (a, b) in buffer[..n]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(previous.as_chunks::<4>().0)
+            {
+                let sum = f32::from_le_bytes(*a) + f32::from_le_bytes(*b);
+                a.copy_from_slice(&sum.to_le_bytes());
+            }
+            file.write_all(&buffer[..n])?;
         }
-        command.arg("-i").arg(path);
-
-        let input = index + 1;
-        let delay = samples(track.start);
-        let volume = track.volume;
-        // atrim treats a duration rounded to zero as unlimited.
-        let length = samples(end) - delay;
-        filters.push_str(&format!(
-            "[{input}:a:0]aformat=sample_rates={AUDIO_RATE}:channel_layouts=stereo,\
-                 atrim=end_sample={length},asetpts=PTS-STARTPTS,\
-                 volume={volume},adelay={delay}S:all=1[a{input}];"
-        ));
-        mix_inputs.push_str(&format!("[a{input}]"));
+        process.check()?;
     }
+    Ok(temp)
+}
 
-    command.args(["-map", "0:v:0"]);
-    if !audio.is_empty() {
-        let count = audio.len();
-        // Pad the fractional final frame with silence.
-        let total_samples = samples(f64::from(scene.frames()) / f64::from(scene.fps));
+fn add_audio(
+    command: &mut Command,
+    base: &Path,
+    scene: &crate::Scene,
+    output: &Path,
+) -> Result<Option<TemporaryOutput>> {
+    let range = scene.output_frames();
+    let rate = f64::from(AUDIO_RATE);
+    let origin = samples(f64::from(range.start) / f64::from(scene.fps));
+    let total = samples(range.len() as f64 / f64::from(scene.fps));
+    let mut clips = vec![];
+    for track in &scene.audio {
+        let start = samples(track.start);
+        let first = start.max(origin);
+        let last =
+            samples((track.start + track.duration.unwrap_or(scene.duration)).min(scene.duration))
+                .min(origin + total);
+        if last > first {
+            clips.push(Clip {
+                path: local_file(&base.join(&track.src))?,
+                delay: first - origin,
+                length: last - first,
+                trim: track.trim + (first - start) as f64 / rate,
+                volume: track.volume,
+            });
+        }
+    }
+    if scene.audio.is_empty() {
+        command.args(["-map", "0:v:0"]);
+        return Ok(None);
+    }
+    let mut temp = None;
+    if clips.is_empty() {
+        command.args([
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a",
+            "-af",
+            &format!("atrim=end_sample={total}"),
+        ]);
+    } else if clips.len() > 16
+        || clips.iter().map(|c| c.delay).sum::<u64>() > 30 * u64::from(AUDIO_RATE)
+        || clips
+            .iter()
+            .map(|c| c.path.as_os_str().len())
+            .sum::<usize>()
+            > 16000
+    {
+        let file = mix(&clips, total, output)?;
+        command
+            .args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i"])
+            .arg(&file.0)
+            .args(["-map", "0:v:0", "-map", "1:a"]);
+        temp = Some(file);
+    } else {
+        let mut filters = String::new();
+        let mut inputs = String::new();
+        for (index, clip) in clips.iter().enumerate() {
+            let filter = clip.input(command);
+            let input = index + 1;
+            let delay = clip.delay;
+            filters.push_str(&format!(
+                "[{input}:a:0]{filter},adelay={delay}S:all=1[a{input}];"
+            ));
+            inputs.push_str(&format!("[a{input}]"));
+        }
+        let count = clips.len();
         filters.push_str(&format!(
-            "{mix_inputs}amix=inputs={count}:duration=longest:dropout_transition=0:normalize=0,\
-                 apad=whole_len={total_samples},atrim=end_sample={total_samples}[audio]"
+            "{inputs}amix=inputs={count}:duration=longest:dropout_transition=0:normalize=0,\
+            apad=whole_len={total},atrim=end_sample={total}[audio]"
         ));
         command
             .arg("-filter_complex")
             .arg(filters)
-            .args(["-map", "[audio]", "-c:a", "aac", "-b:a", "192k"]);
+            .args(["-map", "0:v:0", "-map", "[audio]"]);
     }
-
-    Ok(())
+    command.args(["-c:a", "aac", "-b:a", "192k"]);
+    Ok(temp)
 }
 
 #[cfg(target_os = "macos")]
@@ -541,7 +628,17 @@ pub(crate) fn hardware_export(
     }
     let mut command = ffmpeg();
     command.args(["-y", "-i"]).arg(track.0.canonicalize()?);
-    add_audio(&mut command, base, scene)?;
+    mux(command, scene, base, output, video)
+}
+
+fn mux(
+    mut command: Command,
+    scene: &crate::Scene,
+    base: &Path,
+    output: &Path,
+    video: TemporaryOutput,
+) -> Result<()> {
+    let _mix = add_audio(&mut command, base, scene, output)?;
     command
         .args(["-c:v", "copy", "-movflags", "+faststart", "-f", "mp4"])
         .arg(&video.0)
