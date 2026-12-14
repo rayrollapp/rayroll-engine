@@ -77,6 +77,9 @@ impl Encoder {
             .args(["-i", "pipe:0"]);
 
         let mix = add_audio(&mut command, base, scene, output)?;
+        if scene.segment {
+            command.args(["-bf", "0"]);
+        }
         let temporary = TemporaryOutput::new(output)?;
         // Encoder::finish checks the count and closes stdin. A separate -frames:v
         // limit stops FFmpeg 5 before it finishes draining the audio filters.
@@ -644,6 +647,11 @@ fn mux(
     video: TemporaryOutput,
 ) -> Result<()> {
     let _mix = add_audio(&mut command, base, scene, output)?;
+    if scene.segment {
+        command
+            .arg("-video_track_timescale")
+            .arg(scene.fps.to_string());
+    }
     command
         .args(["-c:v", "copy", "-movflags", "+faststart", "-f", "mp4"])
         .arg(&video.0)
@@ -651,4 +659,20 @@ fn mux(
         .stdout(Stdio::null());
     MediaProcess::spawn(&mut command, "mux audio")?.check()?;
     video.publish(output)
+}
+
+pub(crate) fn join(
+    scene: &crate::Scene,
+    base: &Path,
+    output: &Path,
+    dir: &Path,
+    entries: &str,
+) -> Result<()> {
+    let list = TemporaryOutput::new(&dir.join("segments"))?;
+    fs::write(&list.0, entries)?;
+    let video = TemporaryOutput::new(output)?;
+    let mut cmd = ffmpeg();
+    cmd.args(["-y", "-f", "concat", "-safe", "1", "-i"])
+        .arg(&list.0);
+    mux(cmd, scene, base, output, video)
 }

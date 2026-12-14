@@ -43,6 +43,8 @@ pub struct Scene {
     pub(crate) window: Option<std::ops::Range<u32>>,
     #[serde(skip)]
     pub progress: bool,
+    #[serde(skip)]
+    pub(crate) segment: bool,
 }
 
 fn default_width() -> u32 {
