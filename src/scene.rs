@@ -116,6 +116,7 @@ pub struct Node {
     pub start: f64,
     pub duration: Option<f64>,
     #[serde(default)]
+    /// Positions and sizes can read sibling bounds, e.g. =ship.centerX or =ship.top-30.
     pub x: Value,
     #[serde(default)]
     pub y: Value,
@@ -756,12 +757,30 @@ impl Scene {
 }
 
 fn check_links(nodes: &[Node]) -> Result<()> {
+    if nodes.iter().any(Node::overlay) {
+        let mut ids = std::collections::HashMap::new();
+        for n in nodes {
+            if let Some(id) = n.local_id() {
+                ids.entry(id)
+                    .and_modify(|v| *v = false)
+                    .or_insert(!n.overlay());
+            }
+        }
+        for target in nodes.iter().flat_map(Node::references) {
+            ensure!(
+                ids.get(target.as_str()) == Some(&true),
+                "spatial target {target:?} must be a unique independent sibling"
+            );
+        }
+    }
     if !nodes.iter().any(|n| n.guide().is_some()) {
         return Ok(());
     }
     let targets: HashSet<_> = nodes
         .iter()
-        .filter(|n| n.guide().is_none() && matches!(n.kind, Kind::Path | Kind::Curve))
+        .filter(|n| {
+            n.guide().is_none() && !n.overlay() && matches!(n.kind, Kind::Path | Kind::Curve)
+        })
         .filter_map(|n| n.id.as_deref())
         .collect();
     for (i, node) in nodes.iter().enumerate() {
@@ -793,6 +812,21 @@ impl Node {
     pub(crate) fn local_id(&self) -> Option<&str> {
         self.id.as_deref()?.get(self.id_prefix..)
     }
+    pub(crate) fn references(&self) -> impl Iterator<Item = &String> {
+        [
+            Some(&self.x),
+            Some(&self.y),
+            self.width.as_ref(),
+            self.height.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .flat_map(Value::targets)
+    }
+    pub(crate) fn overlay(&self) -> bool {
+        self.references().next().is_some()
+    }
+
     pub(crate) fn tilted(&self) -> bool {
         [&self.tilt_x, &self.tilt_y]
             .iter()
@@ -800,6 +834,7 @@ impl Node {
     }
     pub(crate) fn needs_geometry_pass(&self) -> bool {
         self.guide().is_some()
+            || self.overlay()
             || self.tilted()
             || matches!(self.z, Value::Keyframes(_))
             || self.curve.as_ref().is_some_and(|c| c.rope.is_some())
@@ -1065,10 +1100,16 @@ impl Node {
             }
         }
         for (name, range, field) in PROPERTIES {
-            if let Some(value) = field(self) {
+            if let Some(value) = field(self)
+                && (value.targets().is_empty() || !matches!(*name, "x" | "y" | "width" | "height"))
+            {
                 value.validate(duration, name, range)?;
             }
         }
+        ensure!(
+            !self.overlay() || self.guide().is_none(),
+            "spatial overlays cannot use follow or curve.guide"
+        );
         self.check_dynamic(clock)?;
         if let Some(b) = &self.ballistic {
             b.validate(clock)?;
@@ -1239,7 +1280,10 @@ impl Node {
             _ => 0.,
         });
         if let Some(mask) = &self.mask {
-            ensure!(mask.guide().is_none(), "mask root cannot follow a sibling");
+            ensure!(
+                mask.guide().is_none() && !mask.overlay(),
+                "mask root cannot follow a sibling"
+            );
             mask.validate(scene, base, clock, fixed, pass)
                 .context("mask")?;
         }

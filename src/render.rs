@@ -1,5 +1,6 @@
 use crate::{
     core::{Backend, rgba_info},
+    expression::Bounds,
     layout,
     media::Decoder,
     paths::{Geometry, Measured, Route},
@@ -38,6 +39,8 @@ pub(crate) struct Drawing<'a> {
 
 struct Layer {
     source_index: usize,
+    overlay: bool,
+    watched: bool,
     node: Node,
     mask: Vec<Layer>,
     route: Option<Route>,
@@ -106,6 +109,8 @@ impl<'a> Drawing<'a> {
         let canvas_size = (self.scene.width, self.scene.height);
         // Only prune independent free-layout siblings during geometry validation.
         // Keep the indices from the authored list for error reporting.
+        let watched: std::collections::HashSet<_> =
+            nodes.iter().flat_map(Node::references).cloned().collect();
         let guides = prune.then(|| {
             nodes
                 .iter()
@@ -118,7 +123,9 @@ impl<'a> Drawing<'a> {
             .enumerate()
             .filter(|(_, n)| {
                 guides.as_ref().is_none_or(|ids| {
-                    n.needs_geometry_pass() || n.id.as_ref().is_some_and(|id| ids.contains(id))
+                    n.needs_geometry_pass()
+                        || n.local_id().is_some_and(|id| watched.contains(id))
+                        || n.id.as_ref().is_some_and(|id| ids.contains(id))
                 })
             })
             .map(|(i, mut node)| {
@@ -193,6 +200,8 @@ impl<'a> Drawing<'a> {
                 };
                 Ok(Layer {
                     source_index: i,
+                    watched: node.local_id().is_some_and(|id| watched.contains(id)),
+                    overlay: node.overlay(),
                     texture: node.texture.as_ref().map(|n| n.shader()).transpose()?,
                     field: node.displacement.as_ref().map(|d| d.field()).transpose()?,
                     node,
@@ -357,6 +366,23 @@ struct Frame<'a> {
     checking: bool,
 }
 
+fn spatial(v: &crate::scene::Value, t: Sample, b: &Bounds, name: &str) -> Result<f32> {
+    if let crate::scene::Value::Expression(e) = v {
+        let x = e.spatial(t, b);
+        ensure!(
+            crate::scene::property_range(name)?.contains(&x),
+            "invalid spatial {name} at {}s",
+            t.seconds
+        );
+        return Ok(x);
+    }
+    let x = v.sample(t);
+    Ok(if matches!(name, "width" | "height") {
+        x.max(0.)
+    } else {
+        x
+    })
+}
 impl Frame<'_> {
     fn draw(
         &self,
@@ -369,16 +395,22 @@ impl Frame<'_> {
         let available = inner_size(size, parent.map_or(0., |p| p.padding));
         let mut guides = HashMap::new();
         let mut active = Vec::new();
+        let mut measure_targets = false;
         let mut items = Vec::new();
         for (i, layer) in layers.iter_mut().enumerate() {
             let Some((t, d)) = layer.node.local_sample(time, duration) else {
                 layer.release_video();
                 continue;
             };
+            measure_targets |= layer.watched;
             let n = &layer.node;
             n.check_dynamic(t)
                 .with_context(|| format!("node {}", layer.source_index))?;
-            let (w, h) = self.measure(layer, available, t)?;
+            if layer.overlay {
+                active.push((i, t, d, None, None));
+                continue;
+            }
+            let (w, h) = self.measure(layer, available, t, None)?;
             let n = &layer.node;
             if let Some(target) = n.guide() {
                 if !guides.contains_key(target) {
@@ -399,6 +431,9 @@ impl Frame<'_> {
         let mut bounds = layout::arrange(parent, size.0, size.1, &items)?.into_iter();
         // Measure in parent space before drawing any siblings, regardless of z order.
         for (i, t, _, rect, _) in &mut active {
+            if layers[*i].overlay {
+                continue;
+            }
             if rect.is_none() {
                 *rect = bounds.next();
             }
@@ -428,9 +463,10 @@ impl Frame<'_> {
                 }
             }
         }
-        if !guides.is_empty() {
+        let mut views = Bounds::new();
+        if measure_targets || !guides.is_empty() {
             for (i, t, _, rect, follow) in &mut active {
-                let Some(_) = rect.filter(|r| !r.is_empty()) else {
+                let Some(r) = rect.filter(|r| !r.is_empty()) else {
                     continue;
                 };
                 let layer = &mut layers[*i];
@@ -448,11 +484,74 @@ impl Frame<'_> {
                             .with_context(|| format!("node {}", layer.source_index))?;
                     }
                 }
+                let n = &layer.node;
+                if let Some(id) = n.local_id()
+                    && layer.watched
+                    && n.scale.sample(*t) > 0.
+                {
+                    let m = self.matrix(layer, r, *t, *follow)?;
+                    let geometry = match &layer.content {
+                        Content::Shape(g) => g.as_ref(),
+                        _ => None,
+                    };
+                    let plane =
+                        n.anchor_box((r.width(), r.height()), geometry.map(Geometry::bounds));
+                    let anchor = m.map_point((
+                        plane.left + plane.width() * n.anchor_x,
+                        plane.top + plane.height() * n.anchor_y,
+                    ));
+                    let radius = n.radius.sample(*t).max(0.);
+                    let outline = match geometry {
+                        Some(g) => Some(g.full_path(*t)?),
+                        None if n.kind == Kind::Ellipse => Some(sk::Path::oval(plane, None)),
+                        None if n.kind == Kind::Rectangle && radius > 0. => Some(sk::Path::rrect(
+                            sk::RRect::new_rect_xy(plane, radius, radius),
+                            None,
+                        )),
+                        _ => None,
+                    };
+                    let bbox = outline.map_or_else(
+                        || m.map_rect(plane).0,
+                        |p| p.with_transform(&m).compute_tight_bounds(),
+                    );
+                    ensure!(
+                        anchor.is_finite() && bbox.is_finite(),
+                        "invalid bounds for {id}"
+                    );
+                    views.insert(id.to_owned(), (bbox, anchor));
+                }
             }
         }
         for (i, t, d, rect, follow) in active {
             let layer = &mut layers[i];
-            let Some(rect) = rect else { continue };
+            let rect = if layer.overlay {
+                if layer.node.references().any(|id| !views.contains_key(id)) {
+                    layer.release_video();
+                    continue;
+                }
+                let mut resolve = || -> Result<Rect> {
+                    let (w, h) = self.measure(layer, available, t, Some(&views))?;
+                    layer.update_curve(t, None)?;
+                    let n = &layer.node;
+                    Ok(Rect::from_xywh(
+                        spatial(&n.x, t, &views, "x")?,
+                        spatial(&n.y, t, &views, "y")?,
+                        w,
+                        h,
+                    ))
+                };
+                resolve().with_context(|| {
+                    format!(
+                        "node {} ({})",
+                        layer.source_index,
+                        layer.node.id.as_deref().unwrap_or("unnamed")
+                    )
+                })?
+            } else if let Some(r) = rect {
+                r
+            } else {
+                continue;
+            };
             if rect.is_empty() {
                 continue;
             }
@@ -471,9 +570,25 @@ impl Frame<'_> {
         Ok(())
     }
 
-    fn measure(&self, layer: &mut Layer, available: (f32, f32), t: Sample) -> Result<(f32, f32)> {
+    fn measure(
+        &self,
+        layer: &mut Layer,
+        available: (f32, f32),
+        t: Sample,
+        views: Option<&Bounds>,
+    ) -> Result<(f32, f32)> {
         let n = &layer.node;
-        let (mut w, mut h) = n.size_with(available, |v| v.sample(t));
+        let (mut w, mut h) = if let Some(b) = views {
+            let axis = |v: &Option<crate::scene::Value>, default, name| {
+                v.as_ref().map_or(Ok(default), |v| spatial(v, t, b, name))
+            };
+            (
+                axis(&n.width, available.0, "width")?,
+                axis(&n.height, available.1, "height")?,
+            )
+        } else {
+            n.size_with(available, |v| v.sample(t))
+        };
         if let Content::Text(cache) = &mut layer.content {
             let size = n.font_size.sample(t).max(0.01);
             let paragraph = paragraph(cache, n, self.fonts, w, size, n.fill.sample(t)?);
