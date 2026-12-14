@@ -39,6 +39,8 @@ pub struct Scene {
     pub nodes: Vec<Node>,
     #[serde(default)]
     pub audio: Vec<Audio>,
+    #[serde(skip)]
+    pub(crate) window: Option<std::ops::Range<u32>>,
 }
 
 fn default_width() -> u32 {
@@ -544,13 +546,42 @@ impl Scene {
         }
         let first = ((start * fps) as u32).saturating_sub(1);
         let last = ((end * fps).ceil() as u32).saturating_add(1);
-        (first..last.min(self.frames())).filter_map(move |i| {
+        let window = self.output_frames();
+        (first.max(window.start)..last.min(window.end)).filter_map(move |i| {
             let mut local = (self.clock(f64::from(i) / fps), self.duration);
             for node in chain {
                 local = node.local_sample(local.0, local.1)?;
             }
             Some((i, local.0))
         })
+    }
+
+    /// Output covers [from, to) in seconds. The scene clock stays absolute.
+    pub fn select(&mut self, from: f64, to: f64) -> Result<()> {
+        ensure!(
+            0. <= from && from < to && to <= self.duration,
+            "invalid render interval"
+        );
+        let boundary = |t: f64| {
+            let x = t * f64::from(self.fps);
+            let floor = x.floor() as u32;
+            if self
+                .clock(f64::from(floor) / f64::from(self.fps))
+                .reached(t)
+            {
+                floor
+            } else {
+                floor.saturating_add(1)
+            }
+        };
+        let range = boundary(from)..boundary(to).min(self.frames());
+        ensure!(!range.is_empty(), "interval contains no frames");
+        self.window = Some(range);
+        Ok(())
+    }
+
+    pub fn output_frames(&self) -> std::ops::Range<u32> {
+        self.window.clone().unwrap_or_else(|| 0..self.frames())
     }
 
     pub fn frames(&self) -> u32 {
