@@ -1,17 +1,26 @@
-# Velora
+# rayroll-engine
 
-Velora renders local JSON scenes with Rust, Skia, Taffy and FFmpeg. Run commands from this directory with stable Rust and Cargo. FFmpeg needs libx264 and AAC. Set `VELORA_FFMPEG` to the executable if it is outside PATH. Keep machine-specific paths in the ignored `.cargo/config.toml`.
+rayroll-engine renders local JSON scenes with Rust, Skia, Taffy and FFmpeg. Run commands from this directory with stable Rust and Cargo. FFmpeg needs libx264 and AAC. Set `VELORA_FFMPEG` to the executable if it is outside PATH. Keep machine-specific paths in the ignored `.cargo/config.toml`.
 
-On macOS, Velora uses Metal by default and shares MP4 frames with VideoToolbox. Read the CLI result’s `backend` field to see the active path. Set `VELORA_BACKEND=metal` to require hardware or `VELORA_BACKEND=cpu` for software. The default `auto` allows CPU fallback. The Apple bridge in `src/apple.m` needs the macOS SDK. Run the integration suite with both backend settings when changing `src/metal.rs` or the bridge.
+On macOS, rayroll-engine uses Metal by default and shares MP4 frames with VideoToolbox. Read the CLI result’s `backend` field to see the active path. Set `VELORA_BACKEND=metal` to require hardware or `VELORA_BACKEND=cpu` for software. The default `auto` allows CPU fallback. The Apple bridge in `src/apple.m` needs the macOS SDK. Run the integration suite with both backend settings when changing `src/metal.rs` or the bridge.
 
 ## Design principles
 
-Velora is a small, programmable visual engine. Maximize what authors can express with a few clear instructions while keeping rendering efficient and deterministic.
+rayroll-engine is a small, programmable visual engine. Maximize what authors can express with a few clear instructions while keeping rendering efficient and deterministic.
 
 - Before adding a feature, identify the repeated work it removes and how it helps across different kinds of scenes. Prefer the smallest primitive that composes with existing features.
 - Prioritize mathematical geometry construction, spatial relationships and deformation. For example, let authors sample a curve to place both leaf veins and river highlights.
 - Give authors tools to define and reuse their own content through functions, parameters, components and references. Keep asset collections, artistic themes, ready-made UI widgets and object-specific behaviors outside the engine.
 - Judge improvements by the instructions an author can eliminate at comparable visual quality. Include custom generators and libraries in that assessment.
+
+## Procedural authoring
+
+For rayroll-engine scenes, animations, templates and size optimizations, use `$rayroll-engine`. If the skill is unavailable in your client, read [SKILL.md](.agents/skills/rayroll-engine/SKILL.md) directly. The [math reference](.agents/skills/rayroll-engine/references/math.md) lists every expression function and shows how to combine geometry, motion and physics.
+
+- Keep distinctive silhouettes, poses, material layers and timing intentional. Describe repeated detail once with `repeat`, stable seeds and per-copy variation. Prefer native JSON over generating hundreds of near-identical nodes with Python or another external script.
+- Reuse `vars` for local calculations, `library.functions` for formulas, components for groups and sibling references for shared geometry. Check the existing primitives before proposing new engine code.
+- Preserve composition, detail density, resolution, frame rate and motion continuity when reducing size. If exact placement matters, keep authored values. A new seed changes the scene. A size target applies only when requested.
+- Validate the authored scene. `check` tests scene validity. For a requested video, inspect the resulting motion around transitions and contact frames before judging visual quality.
 
 ## Author a scene
 
@@ -70,7 +79,9 @@ Use `cargo run --quiet --locked -- schema project` or `schema library` for the a
 
 These fields work in plain scenes and in sequence shots.
 
-- An animated number also accepts a string starting with `=`, such as `"x": "=width / 2 + 40 * sin(TAU * time)"`. Operators are `+ - * / %` with parentheses. `%` uses Euclidean modulo, so `(-0.5) % 1` gives `0.5`. Variables are `time` and `duration` (node-local seconds), `progress` (time / duration), `index` and `count` (the nearest repeat, otherwise 0 and 1), `width` and `height` (the canvas, not the node), `PI` and `TAU`. Functions are `sin cos tan abs sqrt floor ceil round noise min max pow atan2`. Trigonometry uses radians. `noise(x)` and `noise2(x,y)` use repeatable gradient noise with quintic smoothing in the range −1 to 1. Their values differ from the previous sine-based noise. Numbers may use scientific notation. An expression holds at most 1,024 characters and 96 terms. `${name}` slots are filled before parsing.
+- Start numeric expressions with `=`, for example `"x": "=width / 2 + 40 * sin(TAU * time)"`. Use `+ - * / %`, parentheses and scientific notation. Euclidean modulo gives `(-0.5) % 1 = 0.5`. Variables include node-local `time`, `duration`, `progress`, nearest-repeat `index` and `count`, canvas `width` and `height`, `PI` and `TAU`. The compiler fills `${name}` slots before expression parsing.
+- Budget 1,024 bytes per numeric expression including compiled bindings, 96 terms per statement and up to 96 bindings. A shared reference costs one term. Each definition has its own term count. Keep the editable source and measure its actual bytes when a limit matters.
+- The [function index](.agents/skills/rayroll-engine/references/math.md#expression-functions) covers trig, interpolation, seeded variation, vectors, `ik2X` and `ik2Y`, path sampling and color. Trig uses radians. `angle`, `tangentAngle` and rotation use degrees. `noise` and `noise2` use quintic gradient noise and differ from the earlier sine-based implementation.
 - A computed value must be finite and stay within the range of a constant on every frame, for example opacity from 0 to 1 and scale of at least 0. Only `reveal` and path `progress` clamp to 0–1. `check` and `render` test every frame and name the first failing node and frame. `frame` tests time 0 and the frame it draws.
 - A spring is `{"from": 0, "to": 1, "spring": {"mass": 1, "stiffness": 200, "damping": 12}}` with optional `velocity` in units per second. It starts at node time 0. Mass and stiffness are positive and damping is not negative. `from` and `to` follow the range of a constant. Overshoot is allowed within the coordinate limit. Scale, sizes, radius and blur stop at 0 and opacity stays within 0–1.
 - A color also accepts `=hsl(h, s, l)` with hue in degrees and saturation and lightness from 0 to 100. Each part is an expression. `background`, `fill`, `stroke` and gradient stops take color keyframes such as `[{"time": 0, "value": "#FF0000", "easing": "ease_out"}, {"time": 1, "value": "=hsl(120, 100, 50)"}]`, interpolated in premultiplied linear RGB with linear alpha, then converted back to sRGB. A gradient `angle` is an animated number.

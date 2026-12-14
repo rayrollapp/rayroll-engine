@@ -1,0 +1,3 @@
+interface:
+  display_name: "rayroll-engine"
+  short_description: "Author compact animation scenes with reusable math"

@@ -1,0 +1,51 @@
+---
+name: rayroll-engine
+description: Author, revise, debug or compact rayroll-engine JSON scenes, shots, components and animations. Use for procedural detail, linked geometry, character motion, physical effects and source-size targets while preserving visual quality.
+---
+
+# rayroll-engine scene authoring
+
+Work from the repository root. Read the [math reference](references/math.md) for the relevant technique before building a workaround. It includes runnable scenes for following a moving guide, two-bone IK, ropes and impact events.
+
+## Plan the motion
+
+- Identify what the viewer should follow, which shapes define the silhouette, where contacts occur and which details can vary. Keep intentional asymmetry and art-directed timing.
+- Choose a shared driver for each relationship. A moving curve can supply an outline, an attachment point, a tangent and dozens of offsets. Change the driver once to move them together.
+- Get the current schema with `cargo run --quiet --locked -- schema`. Use `schema project` for sequences or `schema library` for reusable definitions. Consult the reference for expression syntax and units that the schema omits.
+
+## Replace duplication with rules
+
+| Repeated work | Use |
+|---|---|
+| Copies with small differences | `repeat`, `index`, `count`, optional `stagger` and stable `random` seeds |
+| Shared calculations or controls | Node `vars`, `library.functions`, typed `${name}` slots and component `props` |
+| Similar silhouettes with distinct motion | One path with `deform`, a parametric `curve`, or a ribbon with a width profile |
+| Copied positions and rotation tracks | Sibling bounds, path readers, `follow` and `ik2X` / `ik2Y` |
+| Hand-scheduled landings | `ballistic` and `on_impact` for a fixed horizontal boundary |
+
+For example, one definition produces 350 moving highlights. The positions and phases stay stable when seeking. The shared blur reduces per-shape filtering. Group blur can change how overlapping marks blend, so use it where the combined appearance fits.
+
+```json
+{
+  "width": 960, "height": 540, "fps": 30, "duration": 4, "background": "#092C36",
+  "library": {"functions": {"pick": {"args": ["seed","lo","hi"], "body": "random(index+seed,lo,hi)"}}},
+  "nodes": [{"kind":"group","blur":1.4,"children":[
+    {"kind":"ellipse","repeat":350,
+     "vars":{"phase":"=pick(400,0,TAU)","depth":"=pick(800,0,1)"},
+     "x":"=pick(0,-80,width)+12*sin(TAU*progress+phase)",
+     "y":"=lerp(280,530,depth)+2*cos(TAU*progress+phase)",
+     "width":"=pick(1200,12,95)*(0.6+depth)","height":"=0.6+2*depth",
+     "fill":"=hsl(pick(1600,155,188),40,pick(2000,35,82))",
+     "opacity":"=pick(2400,.07,.32)*(.7+.3*cos(2*TAU*progress+phase))"}
+  ]}]
+}
+```
+
+For a family of veins, draw one carefully shaped path and vary `deform.y` with `=sourceY*random(index+100,.03,.98)`. Give all copies the same `deform.guide` and source span. This preserves the bend across the entire surface. Specify the main vein and any distinctive edge highlights separately.
+
+## Preserve quality
+
+- Keep hero geometry, gradients, highlights, shadows and secondary motion. Reuse their definitions first. Keep explicit exceptions for landmarks, aligned textures and specific poses. A random replacement cannot guarantee the same pixels.
+- For a handoff, compare the outgoing anchor and velocity with the incoming pose in the same coordinate system. Account for the anchor offset, parent transforms and each node's own clock. Inspect the last active frame and first new frame when a video is requested.
+- For a byte target, use `wc -c < scene.json`. Count the authoring files needed to reproduce the shot, including custom libraries and generators. Distinguish source size, expanded Core JSON, compressed storage and MP4 size. Keep a standalone request self-contained. Preserve the requested frame rate, resolution, duration and visual density.
+- Validate with `cargo run --quiet --locked -- check scene.json`. Use `cargo run --quiet --locked -- compile scene.json` to diagnose expansion, scoped IDs or impact times. Fewer source bytes can still produce the same drawing cost. Report any visual differences or unverified aspects. Render only requested outputs and use new paths.
