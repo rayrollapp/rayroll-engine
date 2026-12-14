@@ -490,21 +490,9 @@ fn shape(c: &Canvas, n: &Node, path: Option<&sk::Path>, bounds: Rect, t: Sample)
     let mut paint = Paint::default();
     paint.set_anti_alias(true).set_color(n.fill.sample(t)?);
     if let Some(g) = &n.gradient {
-        let (sin, cos) = g.angle.sample(t).to_radians().sin_cos();
-        let (x, y) = (bounds.width() / 2., bounds.height() / 2.);
-        let len = x * cos.abs() + y * sin.abs();
-        let (dx, dy) = (len * cos, len * sin);
-        let colors = [g.from.sample(t)?, g.to.sample(t)?];
         paint
             .set_color(Color::WHITE)
-            .set_shader(sk::gradient_shader::linear(
-                ((x - dx, y - dy), (x + dx, y + dy)),
-                colors.as_slice(),
-                None,
-                sk::TileMode::Clamp,
-                None,
-                None,
-            ));
+            .set_shader(g.shader(bounds, t)?);
     }
     let draw = |p: &Paint| {
         if let Some(path) = path {

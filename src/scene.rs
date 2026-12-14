@@ -253,6 +253,10 @@ pub struct Gradient {
     pub to: ColorTrack,
     #[serde(default)]
     pub angle: Value,
+    /// If supplied, use radial geometry instead of the linear angle.
+    pub radial: Option<crate::paint::Radial>,
+    #[serde(default)]
+    pub stops: Vec<crate::paint::Stop>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
@@ -845,6 +849,11 @@ impl Node {
             ("gradient.to", gradient.map(|g| &g.to)),
         ]
         .into_iter()
+        .chain(gradient.into_iter().flat_map(|g| {
+            g.stops
+                .iter()
+                .map(|stop| ("gradient stop", Some(&stop.color)))
+        }))
         .filter_map(|(name, color)| Some((name, color.filter(|c| c.timed())?)))
         .collect();
         let projected = tracks.iter().any(|track| {
@@ -934,11 +943,7 @@ impl Node {
             stroke.validate(clock).context("stroke")?;
         }
         if let Some(gradient) = &self.gradient {
-            gradient.from.validate(clock).context("gradient.from")?;
-            gradient.to.validate(clock).context("gradient.to")?;
-            gradient
-                .angle
-                .validate(duration, "gradient angle", &(f32::MIN..=f32::MAX))?;
+            gradient.validate(clock)?;
         }
         nonnegative(self.trim, "trim")?;
         ensure!(
