@@ -2,90 +2,114 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     env, fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::Path,
     process::ExitCode,
 };
-use velora::{Renderer, director, frame_png_backend, render_mp4_backend};
+use velora::{
+    Renderer,
+    director::{self, Library, Project},
+    frame_png_backend, render_mp4_backend,
+};
 
-const USAGE: &str = "velora schema [project|library] | compile SCENE | inspect SCENE | check SCENE | frame SCENE INDEX OUTPUT.png | render SCENE OUTPUT.mp4";
+const USAGE: &str = "velora schema [project|library] | compile SCENE | inspect SCENE [--at SECONDS] | check SCENE | frame SCENE INDEX OUTPUT.png | render SCENE OUTPUT.mp4";
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(value) => {
-            if let Err(e) = writeln!(io::stdout().lock(), "{value}")
-                && e.kind() != io::ErrorKind::BrokenPipe
-            {
-                return ExitCode::FAILURE;
-            }
-            ExitCode::SUCCESS
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let result = run(&mut out).and_then(|value| {
+        if !value.is_null() {
+            writeln!(out, "{value}")?;
         }
-        Err(error) => {
-            eprintln!("{}", json!({"ok":false,"error":format!("{error:#}")}));
-            ExitCode::FAILURE
-        }
+        Ok(out.flush()?)
+    });
+    if let Err(error) = result
+        && !error
+            .downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+    {
+        eprintln!("{}", json!({"ok":false,"error":format!("{error:#}")}));
+        return ExitCode::FAILURE;
     }
+    ExitCode::SUCCESS
 }
 
-fn run() -> Result<Value> {
+fn run(out: &mut impl Write) -> Result<Value> {
     let args = env::args_os()
         .skip(1)
         .map(|arg| arg.into_string().ok().context("expected UTF-8 arguments"))
         .collect::<Result<Vec<_>>>()?;
-    let args = args.as_slice();
-    let (input, output, index) = match args {
-        [cmd, kind] if cmd == "schema" && kind == "project" => {
-            return Ok(serde_json::to_value(schemars::schema_for!(
-                director::Project
-            ))?);
-        }
-        [cmd, kind] if cmd == "schema" && kind == "library" => {
-            return Ok(serde_json::to_value(schemars::schema_for!(
-                director::Library
-            ))?);
-        }
-        [cmd] if cmd == "schema" => return director::scene_schema(),
-        _ if args.is_empty() || matches!(args, [cmd] if cmd=="--help" || cmd=="-h") => {
+    let words: Vec<_> = args.iter().map(String::as_str).collect();
+    let mut at = None;
+    let (input, output, index) = match words.as_slice() {
+        ["schema", "project"] => return Ok(json!(schemars::schema_for!(Project))),
+        ["schema", "library"] => return Ok(json!(schemars::schema_for!(Library))),
+        ["schema"] => return director::scene_schema(),
+        [] | ["--help" | "-h"] => {
             return Ok(
                 json!({"usage":USAGE,"stdin":"Use - for SCENE. Assets resolve from the working directory."}),
             );
         }
-        [cmd, input] if matches!(cmd.as_str(), "check" | "compile" | "inspect") => {
-            (input, None, None)
+        ["check" | "compile" | "inspect", input] => (*input, None, None),
+        ["inspect", input, "--at", time] => {
+            at = Some(time.parse()?);
+            (*input, None, None)
         }
-        [cmd, input, output] if cmd == "render" => (input, Some(output), None),
-        [cmd, input, index, output] if cmd == "frame" => (
-            input,
-            Some(output),
-            Some(
-                index
-                    .parse::<u32>()
-                    .context("expected a zero-based frame index")?,
-            ),
-        ),
+        ["render", input, output] => (*input, Some(*output), None),
+        ["frame", input, index, output] => {
+            let index = index
+                .parse::<u32>()
+                .context("expected a zero-based frame index")?;
+            (*input, Some(*output), Some(index))
+        }
         _ => bail!(USAGE),
     };
-    let (data, base) = if input == "-" {
-        let mut data = Vec::new();
-        io::stdin().read_to_end(&mut data)?;
-        (data, Path::new("."))
-    } else {
-        let path = Path::new(input);
+    let path = Path::new(input);
+    let (document, base): (Value, _) = if input == "-" {
         (
-            fs::read(path).with_context(|| format!("read {input}"))?,
+            serde_json::from_reader(io::stdin().lock()).context("parse JSON")?,
+            Path::new("."),
+        )
+    } else {
+        let data = fs::read(path).with_context(|| format!("read {input}"))?;
+        (
+            serde_json::from_slice(&data).context("parse JSON")?,
             path.parent().unwrap_or(Path::new(".")),
         )
     };
-    let document = serde_json::from_slice(&data).context("parse JSON")?;
-    let scene = {
-        let compiled = director::compile(document, base)?;
+    let mut compiled = {
+        let compiled = if document.get("sequence").is_some() {
+            let project: Project = serde_json::from_value(document)?;
+            if let Some(t) = at {
+                return project.at(base, t);
+            }
+            project.build(base, true)?
+        } else {
+            ensure!(at.is_none(), "--at requires a sequence");
+            director::compile(document, base)?
+        };
+
         match args[0].as_str() {
-            "compile" => return Ok(compiled.json),
-            "inspect" => return Ok(compiled.inspect()),
-            _ => compiled.scene,
+            "compile" => {
+                compiled.write_core(base, out)?;
+                return Ok(Value::Null);
+            }
+            "inspect" => {
+                compiled.scene.validate(base)?;
+                return Ok(compiled.inspect());
+            }
+            _ => compiled,
         }
     };
+    let scene = &mut compiled.scene;
+    compiled.json = Value::Null;
+    compiled.timeline.clear();
     let mut backend = None;
+    let (width, height, fps, frames) = (
+        scene.width,
+        scene.height,
+        scene.fps,
+        scene.output_frames().len(),
+    );
     if let Some(output) = output {
         let path = Path::new(output);
         let extension = if index.is_some() { "png" } else { "mp4" };
@@ -99,17 +123,17 @@ fn run() -> Result<Value> {
             "output already exists: {output}"
         );
         if let Some(i) = index {
-            let (png, used) = frame_png_backend(&scene, base, i)?;
+            let (png, used) = frame_png_backend(scene, base, i)?;
             backend = Some(used);
             fs::File::create_new(path)?.write_all(&png)?;
         } else {
-            backend = Some(render_mp4_backend(&scene, base, path)?);
+            backend = Some(render_mp4_backend(scene, base, path)?);
         }
     } else {
-        Renderer::new(&scene, base)?;
+        Renderer::new(scene, base)?;
         scene.validate_frames(base)?;
     }
     Ok(
-        json!({"ok":true,"width":scene.width,"height":scene.height,"fps":scene.fps,"frames":scene.frames(),"output":output,"frame":index,"backend":backend}),
+        json!({"ok":true,"width":width,"height":height,"fps":fps,"frames":frames,"output":output,"frame":index,"backend":backend}),
     )
 }
