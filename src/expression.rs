@@ -25,11 +25,22 @@ enum Term {
     Invalid(String),
 }
 
-fn noise(x: f64) -> f64 {
-    let hash = |n: f64| ((n * 127.1 + 31.7).sin() * 43758.5453).rem_euclid(1.) * 2. - 1.;
+fn smooth(x: f64, sample: impl Fn(f64) -> f64) -> f64 {
     let f = x - x.floor();
     let u = f * f * (3. - 2. * f);
-    (1. - u) * hash(x.floor()) + u * hash(x.floor() + 1.)
+    (1. - u) * sample(x.floor()) + u * sample(x.floor() + 1.)
+}
+
+fn noise(x: f64) -> f64 {
+    noise_row(x, 0.)
+}
+fn noise_row(x: f64, row: f64) -> f64 {
+    smooth(x, |n| {
+        ((n * 127.1 + row * 311.7 + 31.7).sin() * 43758.5453).rem_euclid(1.) * 2. - 1.
+    })
+}
+fn noise2(x: f64, y: f64) -> f64 {
+    smooth(y, |row| noise_row(x, row))
 }
 
 impl Term {
@@ -158,6 +169,7 @@ impl<'a> Parser<'a> {
                     "max" => f64::max,
                     "pow" => f64::powf,
                     "atan2" => f64::atan2,
+                    "noise2" => noise2,
                     _ => bail!("unknown binary function {name:?}"),
                 },
                 Box::new((a, b)),
