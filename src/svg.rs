@@ -18,7 +18,7 @@ use std::{
     ptr,
 };
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Element {
     /// One literal #id within this SVG instance.
@@ -154,18 +154,18 @@ fn transformable(node: &T) -> Result<&svg::TransformableNode> {
     })
 }
 
-struct Binding<'a> {
-    element: &'a Element,
-    route: Option<Route<'a>>,
-    geometry: Option<(svg::Path, Geometry<'a>)>,
+struct Binding {
+    element: Element,
+    route: Option<Route>,
+    geometry: Option<(svg::Path, Geometry)>,
     node: svg::TransformableNode,
     original: Matrix,
     opacity: f32,
 }
 
-pub(crate) struct Document<'a> {
+pub(crate) struct Document {
     dom: svg::Dom,
-    bindings: Vec<Binding<'a>>,
+    bindings: Vec<Binding>,
 }
 
 // Decode only animated files; static artwork keeps Skia's encoding support.
@@ -363,11 +363,11 @@ fn parent_transforms(root: &svg::Svg) -> HashMap<*const Matrix, Matrix> {
     parents
 }
 
-impl<'a> Document<'a> {
+impl Document {
     pub fn new(
         bytes: &[u8],
         fonts: &sk::FontMgr,
-        elements: &'a [Element],
+        elements: &[Element],
         canvas_size: (u32, u32),
     ) -> Result<Self> {
         let decoded;
@@ -450,7 +450,7 @@ impl<'a> Document<'a> {
                 None
             };
             bindings.push(Binding {
-                element: e,
+                element: e.clone(),
                 route,
                 geometry,
                 original,
@@ -463,7 +463,7 @@ impl<'a> Document<'a> {
 
     pub fn draw(&mut self, c: &sk::Canvas, size: (f32, f32), t: Sample) -> Result<()> {
         for binding in &mut self.bindings {
-            let e = binding.element;
+            let e = &binding.element;
             // Computed values keep the limits that validation applies to constants.
             let sample = |v: &Option<Value>, name, default| -> Result<f32> {
                 let Some(v) = v else { return Ok(default) };

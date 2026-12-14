@@ -8,7 +8,19 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use skia_safe::{ContourMeasure, ContourMeasureIter, Path, PathBuilder, PathVerb, Point};
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Follow {
+    /// ID of an independent path or curve in this sibling list.
+    pub target: String,
+    /// Distance fraction along the full geometry, before stroke reveal.
+    pub progress: Value,
+    /// Add the path tangent angle to the follower's rotation.
+    #[serde(default)]
+    pub orient: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MotionPath {
     /// SVG path data in the coordinate system of the containing node or SVG parent.
@@ -20,7 +32,7 @@ pub struct MotionPath {
     pub orient: bool,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Morph {
     /// Destination SVG path data with the same verbs and conic weights.
@@ -76,7 +88,7 @@ pub(crate) fn parse(data: &str) -> Result<Path> {
     Ok(path)
 }
 
-fn check_bounds(path: &Path) -> Result<()> {
+pub(crate) fn check_bounds(path: &Path) -> Result<()> {
     let b = path.bounds();
     ensure!(
         [b.left, b.top, b.right, b.bottom]
@@ -87,18 +99,23 @@ fn check_bounds(path: &Path) -> Result<()> {
     Ok(())
 }
 
-struct Measured {
-    contours: Vec<ContourMeasure>,
-    dots: Vec<(f32, Point)>,
-    length: f32,
+pub(crate) struct Measured {
+    contours: Vec<(f64, ContourMeasure)>,
+    dots: Vec<(f64, Point)>,
+    pub(crate) length: f64,
 }
 impl Measured {
-    fn measure(path: &Path, resolution: f32) -> Result<Self> {
+    pub fn measure(path: &Path, resolution: f32) -> Result<Self> {
         ensure!(path.is_finite(), "nonfinite path geometry");
         check_bounds(path)?;
         // Skia's default flatness is half a user unit, larger than some entire icons.
-        let contours: Vec<_> = ContourMeasureIter::new(path, false, resolution).collect();
-        let length: f32 = contours.iter().map(ContourMeasure::length).sum();
+        let mut length = 0_f64;
+        let contours: Vec<_> = ContourMeasureIter::new(path, false, resolution)
+            .map(|c| {
+                length += f64::from(c.length());
+                (length, c)
+            })
+            .collect();
         ensure!(length.is_finite(), "nonfinite path length");
         // Skia omits zero-length contours. Retain their position in the drawing
         // order so round/square stroke caps appear as the reveal passes them.
@@ -122,7 +139,7 @@ impl Measured {
             if drawn && dot {
                 dots.push((offset, point));
             } else if drawn && let Some(contour) = measured.next() {
-                offset += contour.length();
+                offset = contour.0;
             }
         }
         Ok(Self {
@@ -134,19 +151,19 @@ impl Measured {
 
     fn prefix(&self, fraction: f32) -> Result<Path> {
         let mut builder = PathBuilder::new();
-        let mut remaining = self.length * fraction;
+        let mut remaining = self.length * f64::from(fraction);
         for &(offset, point) in &self.dots {
             if offset <= remaining {
                 builder.move_to(point).line_to(point);
             }
         }
-        for contour in &self.contours {
+        for (_, contour) in &self.contours {
             if remaining <= 0. {
                 break;
             }
-            let length = contour.length();
+            let length = f64::from(contour.length());
             ensure!(
-                contour.segment(0., remaining.min(length), &mut builder, true),
+                contour.segment(0., remaining.min(length) as f32, &mut builder, true),
                 "cannot extract path segment"
             );
             if remaining >= length && contour.is_closed() {
@@ -158,58 +175,81 @@ impl Measured {
     }
 }
 
-pub(crate) struct Route<'a> {
-    track: &'a MotionPath,
+pub(crate) struct Route {
+    track: MotionPath,
     measured: Measured,
 }
-impl<'a> Route<'a> {
-    pub fn prepare(track: Option<&'a MotionPath>, resolution: f32) -> Result<Option<Self>> {
+impl Route {
+    pub fn prepare(track: Option<&MotionPath>, resolution: f32) -> Result<Option<Self>> {
         let Some(track) = track else { return Ok(None) };
         let measured = Measured::measure(&parse(&track.path)?, resolution)?;
         ensure!(
             measured.length > 0.,
             "motion path must have positive length"
         );
-        Ok(Some(Self { track, measured }))
+        Ok(Some(Self {
+            track: track.clone(),
+            measured,
+        }))
     }
     pub fn sample(&self, t: Sample) -> Result<(Point, f32)> {
-        let mut distance = self.track.progress.unit_sample(t)? * self.measured.length;
-        for (i, contour) in self.measured.contours.iter().enumerate() {
-            if distance <= contour.length() || i + 1 == self.measured.contours.len() {
-                let (point, tangent) = contour
-                    .pos_tan(distance.min(contour.length()))
-                    .context("cannot sample motion path")?;
-                let angle = if self.track.orient {
-                    tangent.y.atan2(tangent.x).to_degrees()
-                } else {
-                    0.
-                };
-                ensure!(
-                    point.is_finite() && angle.is_finite(),
-                    "invalid path position"
-                );
-                return Ok((point, angle));
-            }
-            distance -= contour.length();
-        }
-        anyhow::bail!("empty motion path")
+        self.measured
+            .at(self.track.progress.unit_sample(t)?, self.track.orient)
+    }
+}
+impl Measured {
+    pub fn is_empty(&self) -> bool {
+        self.length == 0.
+    }
+    pub fn at(&self, progress: f32, orient: bool) -> Result<(Point, f32)> {
+        let (point, tangent) = self.position(progress)?;
+        Ok((
+            point,
+            if orient {
+                tangent.y.atan2(tangent.x).to_degrees()
+            } else {
+                0.
+            },
+        ))
+    }
+    pub fn position(&self, progress: f32) -> Result<(Point, Point)> {
+        let distance = f64::from(progress) * self.length;
+        // Preserve the previous contour at exact internal boundaries, but always
+        // sample the final endpoint even if the last span was lost to rounding.
+        let (contour, local) = if progress >= 1. {
+            let (_, last) = self.contours.last().context("empty motion path")?;
+            (last, last.length())
+        } else {
+            let i = self.contours.partition_point(|(end, _)| *end < distance);
+            let (_, c) = self.contours.get(i).context("empty motion path")?;
+            let start = if i == 0 { 0. } else { self.contours[i - 1].0 };
+            (c, ((distance - start) as f32).clamp(0., c.length()))
+        };
+        let (point, tangent) = contour
+            .pos_tan(local)
+            .context("cannot sample motion path")?;
+        ensure!(
+            point.is_finite() && tangent.is_finite(),
+            "invalid path position"
+        );
+        Ok((point, tangent))
     }
 }
 
-pub(crate) struct Geometry<'a> {
+pub(crate) struct Geometry {
     original: Path,
     bounds: skia_safe::Rect,
     resolution: f32,
-    morph: Option<(&'a Value, Path)>,
-    reveal: Option<&'a Value>,
+    morph: Option<(Value, Path)>,
+    reveal: Option<Value>,
     measured: Option<Measured>,
 }
 
-impl<'a> Geometry<'a> {
+impl Geometry {
     pub fn new(
         original: Path,
-        morph: Option<&'a Morph>,
-        reveal: Option<&'a Value>,
+        morph: Option<&Morph>,
+        reveal: Option<&Value>,
         resolution: f32,
     ) -> Result<Self> {
         check_bounds(&original)?;
@@ -219,7 +259,7 @@ impl<'a> Geometry<'a> {
                 original.is_interpolatable(&target),
                 "incompatible morph: path verbs and conic weights must match"
             );
-            Some((&track.progress, target))
+            Some((track.progress.clone(), target))
         } else {
             None
         };
@@ -233,7 +273,7 @@ impl<'a> Geometry<'a> {
             original,
             resolution,
             morph,
-            reveal,
+            reveal: reveal.cloned(),
             measured,
         })
     }
@@ -242,15 +282,18 @@ impl<'a> Geometry<'a> {
         self.bounds
     }
 
-    pub fn sample(&self, t: Sample) -> Result<Path> {
-        let path = if let Some((progress, target)) = &self.morph {
+    pub fn full_path(&self, t: Sample) -> Result<Path> {
+        if let Some((progress, target)) = &self.morph {
             self.original
                 .interpolate(target, 1. - progress.unit_sample(t)?)
-                .context("morph interpolation failed")?
+                .context("morph interpolation failed")
         } else {
-            self.original.clone()
-        };
-        if let Some(track) = self.reveal {
+            Ok(self.original.clone())
+        }
+    }
+    pub fn sample(&self, t: Sample) -> Result<Path> {
+        let path = self.full_path(t)?;
+        if let Some(track) = &self.reveal {
             let fraction = track.unit_sample(t)?;
             if fraction == 0. {
                 return Ok(Path::default());

@@ -81,7 +81,7 @@ fn transition_duration() -> f64 {
     0.5
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(extend("allOf" = [
     {"if":{"properties":{"kind":{"const":"text"}}},"then":{"required":["text"],"properties":{"text":{"type":"string"}}}},
@@ -244,7 +244,7 @@ pub enum Align {
     End,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Gradient {
     pub from: ColorTrack,

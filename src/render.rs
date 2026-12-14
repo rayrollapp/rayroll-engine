@@ -35,16 +35,16 @@ pub(crate) struct Drawing<'a> {
 struct Layer<'a> {
     node: &'a Node,
     mask: Vec<Layer<'a>>,
-    route: Option<Route<'a>>,
+    route: Option<Route>,
     content: Content<'a>,
 }
 
 enum Content<'a> {
     Group(Vec<Layer<'a>>),
-    Shape(Option<Geometry<'a>>),
+    Shape(Option<Geometry>),
     Text(Option<TextCache>),
     Image(sk::Image),
-    Svg(crate::svg::Document<'a>),
+    Svg(crate::svg::Document),
     Video {
         path: PathBuf,
         size: (u32, u32),
