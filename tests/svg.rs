@@ -644,3 +644,100 @@ fn deform_bends_any_node_and_mesh_bends_straight_edges() {
     assert_eq!(pixel(p, 42, 39), [0; 3]);
     assert_eq!(pixel(p, 58, 39), [0; 3]);
 }
+
+fn centroid(pixels: &[u8]) -> (f64, f64) {
+    let (mut mass, mut x, mut y) = (0., 0., 0.);
+    for (j, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        let w = f64::from(p[0]);
+        mass += w;
+        x += w * ((j % 64) as f64 + 0.5);
+        y += w * ((j / 64) as f64 + 0.5);
+    }
+    (x / mass, y / mass)
+}
+
+#[test]
+fn uneven_limits_keep_the_preferred_bend_instead_of_jumping() {
+    let (dir, scene) = rig_fixture(
+        json!([{"target":"#part","pivot":[12,12],"attach":{"bone":"upper","at":[30,30]}}]),
+        json!({"bones":[{"name":"upper","pivot":[10,30]},
+            {"name":"lower","parent":"upper","pivot":[30,30],"limits":[-150,40]}],
+            "ik":[{"root":"upper","bone":"lower","tip":[50,30],"x":"=49-20*time","y":30,"bend":1}]}),
+    );
+    let mut r = Renderer::new(&scene, &dir.0).unwrap();
+    let mut last = centroid(r.frame(0).unwrap());
+    for i in 1..10 {
+        let elbow = centroid(r.frame(i).unwrap());
+        // The elbow stays on the preferred side and the tip falls short gradually.
+        assert!(elbow.1 < 30., "frame {i}: {elbow:?}");
+        assert!((elbow.0 - last.0).hypot(elbow.1 - last.1) < 3., "frame {i}: {last:?} {elbow:?}");
+        last = elbow;
+    }
+}
+
+fn elbow(rig: Value, frame: u32, at: [f32; 2]) -> (f64, f64) {
+    let (dir, scene) = rig_fixture(
+        json!([{"target":"#part","pivot":[12,12],"attach":{"bone":"upper","at":at}}]),
+        rig,
+    );
+    scene.validate_frames(&dir.0).unwrap();
+    centroid(Renderer::new(&scene, &dir.0).unwrap().frame(frame).unwrap())
+}
+
+#[test]
+fn prefer_sets_a_constant_elbow_side_unless_bend_is_given() {
+    let rig = |prefer: Value, bend: Value| {
+        json!({"bones":[{"name":"upper","pivot":[10,30]},
+            {"name":"lower","parent":"upper","pivot":[30,30],"prefer":prefer}],
+            "ik":[{"root":"upper","bone":"lower","tip":[50,30],"x":"=45-10*time","y":30,"bend":bend}]})
+    };
+    for (prefer, bend, below) in [
+        (json!(null), json!(null), false),
+        (json!(30), json!(null), false),
+        (json!(-30), json!(null), true),
+        (json!(-30), json!(1), false),
+    ] {
+        let mut last = None;
+        for frame in [0, 3, 6, 9, 4] {
+            let e = elbow(rig(prefer.clone(), bend.clone()), frame, [30., 30.]);
+            assert_eq!(e.1 > 30., below, "prefer {prefer} bend {bend} frame {frame}: {e:?}");
+            if let Some((x, y)) = last {
+                assert!(f64::hypot(e.0 - x, e.1 - y) < 8., "frame {frame}");
+            }
+            last = Some(e);
+        }
+    }
+    let (dir, scene) = rig_fixture(
+        json!([]),
+        json!({"bones":[{"name":"a","pivot":[0,0],"limits":[0,10],"prefer":20}]}),
+    );
+    assert!(format!("{:#}", scene.validate(&dir.0).unwrap_err()).contains("within its limits"));
+}
+
+#[test]
+fn prefer_shapes_longer_chains_toward_the_preferred_pose() {
+    let chain = |prefer: bool| {
+        let p = |v: f32| if prefer { json!(v) } else { json!(null) };
+        json!({"bones":[{"name":"root","pivot":[30,10]},
+            {"name":"upper","parent":"root","pivot":[30,30],"prefer":p(30.)},
+            {"name":"lower","parent":"upper","pivot":[30,50],"prefer":p(-30.)}],
+            "ik":[{"root":"root","bone":"lower","tip":[30,60],
+                "x":"=30-20*sin(PI/6)","y":"=30+20*cos(PI/6)+10","strict":true}]})
+    };
+    // At the preferred tip the joints return to the preferred pose: the knee sits at
+    // (30-20*sin 30°, 30+20*cos 30°). The default length split puts it elsewhere.
+    let (x, y) = elbow(chain(true), 0, [30., 50.]);
+    assert!((x - 20.).hypot(y - 47.32) < 0.6, "{x} {y}");
+    let (x, y) = elbow(chain(false), 0, [30., 50.]);
+    assert!((x - 20.).hypot(y - 47.32) > 2., "{x} {y}");
+    // The bias stays smooth while the target sweeps across and back.
+    let mut moving = chain(true);
+    moving["ik"][0]["x"] = json!("=30-20*sin(PI/6)+8*sin(PI*time)");
+    moving["ik"][0]["strict"] = json!(false);
+    let mut last = elbow(moving.clone(), 0, [30., 50.]);
+    for frame in 1..10 {
+        let e = elbow(moving.clone(), frame, [30., 50.]);
+        assert!((e.0 - last.0).hypot(e.1 - last.1) < 2.5, "frame {frame}: {last:?} {e:?}");
+        last = e;
+    }
+}
