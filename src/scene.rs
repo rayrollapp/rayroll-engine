@@ -96,8 +96,9 @@ fn transition_duration() -> f64 {
     {"if":{"properties":{"kind":{"const":"path"}}},"then":{"required":["path"],"properties":{"path":{"type":"string","minLength":1}}}},
     {"if":{"properties":{"kind":{"enum":["image","svg","video"]}}},"then":{"required":["src"],"properties":{"src":{"type":"string","minLength":1}}}},
     {"if":{"properties":{"kind":{"const":"svg"}}},"else":{"properties":{"elements":{"maxItems":0}}}},
+    {"if":{"properties":{"kind":{"enum":["svg","group"]}}},"else":{"properties":{"rig":{"type":"null"}}}},
     {"if":{"properties":{"kind":{"const":"curve"}}},"then":{"required":["curve"],"properties":{"curve":{"type":"object"},"path":{"type":"null"}}},"else":{"properties":{"curve":{"type":"null"}}}},
-    {"if":{"properties":{"kind":{"const":"path"}}},"else":{"properties":{"morph":{"type":"null"},"boolean":{"type":"null"},"deform":{"type":"null"}}}},
+    {"if":{"properties":{"kind":{"const":"path"}}},"else":{"properties":{"morph":{"type":"null"},"boolean":{"type":"null"}}}},
     {"if":{"properties":{"kind":{"enum":["path","curve"]}}},"else":{"properties":{"reveal":{"type":"null"}}}},
     {"if":{"properties":{"kind":{"const":"group"}}},"else":{"properties":{"children":{"maxItems":0}}}}
 ]))]
@@ -146,6 +147,9 @@ pub struct Node {
     #[serde(default)]
     /// Depth in pixels toward the viewer. Siblings still paint in document order.
     pub z: Value,
+    #[serde(default)]
+    /// Paint order among siblings. Higher values paint later and ties keep document order.
+    pub order: Value,
     #[serde(default = "one")]
     pub opacity: Value,
     #[serde(default = "center")]
@@ -224,6 +228,10 @@ pub struct Node {
     pub reveal: Option<Value>,
     #[serde(default)]
     pub elements: Vec<crate::svg::Element>,
+    /// Skeleton of an SVG in root user units, or of a group in its local pixels.
+    pub rig: Option<Box<crate::rig::Rig>>,
+    /// Follow a bone of the parent group's rig, about this node's anchor.
+    pub attach: Option<Box<crate::constraints::Attach>>,
     pub enter: Option<Transition>,
     pub exit: Option<Transition>,
 }
@@ -509,6 +517,7 @@ pub(crate) const PROPERTIES: &[Property] = &[
     ("tilt_x", f32::MIN..=f32::MAX, |n| Some(&n.tilt_x)),
     ("tilt_y", f32::MIN..=f32::MAX, |n| Some(&n.tilt_y)),
     ("z", SIGNED, |n| Some(&n.z)),
+    ("order", SIGNED, |n| Some(&n.order)),
     ("scale", NONNEGATIVE, |n| Some(&n.scale)),
     ("opacity", 0.0..=1.0, |n| Some(&n.opacity)),
     ("radius", NONNEGATIVE, |n| Some(&n.radius)),
@@ -775,6 +784,7 @@ impl Scene {
     }
     pub(crate) fn validate_nodes(&self, base: &Path, frames: bool, nodes: &[Node]) -> Result<()> {
         check_links(nodes, self.camera.as_ref())?;
+        ensure!(nodes.iter().all(|n| n.attach.is_none()), "attach requires a parent group rig");
         let mut pass = Pass { ids: HashSet::new(), chain: Vec::new(), frames };
         let size = (self.width as f32, self.height as f32);
         for (i, node) in nodes.iter().enumerate() {
@@ -860,7 +870,7 @@ pub(crate) fn check_links(
             }
             Ok(j)
         };
-        for (id, path) in n.layer_references() {
+        for (id, path) in n.layer_references().chain(n.rig_references()) {
             deps[i].push(read(id, path)?);
         }
         // SVG elements deform at paint time, independently of their enclosing box.
@@ -943,7 +953,12 @@ impl Node {
     }
     pub(crate) fn references(&self) -> impl Iterator<Item = (&String, bool)> {
         let elements = self.elements.iter().filter_map(|e| e.deform.as_deref());
-        self.layer_references().chain(elements.flat_map(|d| d.references()))
+        self.layer_references()
+            .chain(self.rig_references())
+            .chain(elements.flat_map(|d| d.references()))
+    }
+    pub(crate) fn rig_references(&self) -> impl Iterator<Item = (&String, bool)> {
+        self.rig.iter().flat_map(|r| r.references()).map(|(id, path)| (id, *path))
     }
     pub(crate) fn layer_references(&self) -> impl Iterator<Item = (&String, bool)> {
         [&self.x, &self.y, &self.rotation]
@@ -963,10 +978,15 @@ impl Node {
     pub(crate) fn tilted(&self) -> bool {
         [&self.tilt_x, &self.tilt_y].iter().any(|v| !matches!(v, Value::Constant(0.)))
     }
+    pub(crate) fn svg_geometry(&self) -> bool {
+        self.deforms().next().is_some()
+            || self.rig.is_some()
+            || self.elements.iter().any(|e| e.mesh.is_some())
+    }
     pub(crate) fn needs_geometry_pass(&self) -> bool {
         self.guide().is_some()
             || self.overlay()
-            || self.deforms().next().is_some()
+            || self.svg_geometry()
             || self.camera.is_some()
             || self.tilted()
             || matches!(self.z, Value::Keyframes(_))
@@ -1112,6 +1132,8 @@ impl Node {
             .chain(self.follow.iter().map(|f| ("", "follow.progress", UNBOUNDED, &f.progress)))
             .chain(self.displacement.iter().map(|d| ("", "displacement.scale", &SIGNED, &d.scale)))
             .chain(self.elements.iter().flat_map(|e| e.tracks()))
+            .chain(self.rig.iter().flat_map(|r| r.tracks()))
+            .chain(self.attach.iter().flat_map(|a| a.tracks()))
             .chain(
                 self.text
                     .iter()
@@ -1291,8 +1313,11 @@ impl Node {
             self.elements.is_empty() || self.kind == Kind::Svg,
             "elements requires an SVG node"
         );
-        crate::svg::validate(&self.elements, duration)?;
-        ensure!(self.deform.is_none() || self.kind == Kind::Path, "deform requires a path");
+        ensure!(
+            self.rig.is_none() || matches!(self.kind, Kind::Svg | Kind::Group),
+            "rig requires an SVG or group node"
+        );
+        crate::svg::validate(&self.elements, self.rig.as_deref(), duration)?;
         for d in self.deforms() {
             ensure!(
                 d.guide.is_some() || d.expressions().next().is_some(),
@@ -1330,7 +1355,9 @@ impl Node {
             f.progress.validate(duration, "follow.progress", &(0.0..=1.0))?;
         }
         crate::paths::validate(duration, &self.motion_path, &self.morph, &self.reveal)?;
-        for track in self.outer_tracks() {
+        // IK targets that read siblings resolve only while drawing.
+        let drawn = |t: &Track| matches!(t.1, "ik.x" | "ik.y") && !t.3.targets().is_empty();
+        for track in self.outer_tracks().filter(|t| !drawn(t)) {
             check_track(&track, clock)?;
         }
         match self.kind {
@@ -1423,7 +1450,12 @@ impl Node {
         }
         check_links(&self.children, self.camera.as_ref())?;
         let child_size = inner_size(fixed, self.padding);
+        let bones = self.rig.as_ref().map(|r| r.names()).unwrap_or_default();
         for (i, child) in self.children.iter().enumerate() {
+            if let Some(a) = &child.attach {
+                let life = child.duration.unwrap_or(duration - child.start);
+                a.validate(life, &bones).with_context(|| format!("children[{i}]"))?;
+            }
             child
                 .validate(scene, base, clock, child_size, pass)
                 .with_context(|| format!("children[{i}]"))?;
