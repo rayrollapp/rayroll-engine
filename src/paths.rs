@@ -386,55 +386,26 @@ impl Geometry {
         if fraction >= 1. {
             return Ok(path);
         }
-        if let Some(m) = &self.measured {
+        if cached && let Some(m) = &self.measured {
             return m.prefix(fraction);
         }
         let m = Measured::measure(&path, self.resolution)?;
         if m.is_empty() { Ok(Path::default()) } else { m.prefix(fraction) }
     }
     pub fn deform(&mut self, t: Sample, d: &Deform, views: Option<&Bounds>) -> Result<()> {
-        if let Some(b) = views
-            && d.references().any(|(id, path)| b.get(id).is_none_or(|v| path && v.2.is_none()))
-        {
+        if !d.ready(views) {
             self.warped = Some(Path::default());
             self.measured = None;
             return Ok(());
         }
         let fixed = d.references().next().is_none() && !d.expressions().any(Expression::timed);
-        if fixed && self.warped.is_some() && self.morph.is_none() {
+        if fixed && self.warped.is_some() && self.morph.is_empty() {
             return Ok(());
         }
         self.warped = None;
         let path = self.full_path(t)?;
         let r = path.compute_tight_bounds();
-        let guide = d.guide.as_ref().and_then(|id| views?.get(id)?.2);
-        let map = |p: Point| -> Result<Point> {
-            let (u, offset) = if r.width() > 0. {
-                ((p.x - r.left) / r.width(), p.y - r.center_y())
-            } else {
-                let span = r.height().max(f32::MIN_POSITIVE);
-                ((p.y - r.top) / span, r.center_x() - p.x)
-            };
-            let u = u.clamp(0., 1.);
-            let mut time = t;
-            time.source = p;
-            time.u = u.into();
-            let value = |e: &Option<Formula>, default| {
-                e.as_ref().map_or(default, |v| v.0.evaluate(time, views) as f32)
-            };
-            let (x, y) = guide.map_or((p.x, p.y), |_| (u, offset));
-            let (x, y) = (value(&d.x, x), value(&d.y, y));
-            ensure!(
-                x.abs() <= MAX_COORDINATE && y.abs() <= MAX_COORDINATE,
-                "invalid deform coordinates"
-            );
-            if let Some(g) = guide {
-                let (a, v) = g.position(x.clamp(0., 1.))?;
-                Ok(a + Point::new(-v.y, v.x) * y)
-            } else {
-                Ok(Point::new(x, y))
-            }
-        };
+        let map = |p: Point| d.map(t, r, views, p);
         let mut out = PathBuilder::new();
         out.set_fill_type(path.fill_type());
         for s in path.iter() {
@@ -521,7 +492,8 @@ struct Formula(
 );
 
 /// Map sourceX, sourceY and u (horizontal fraction; vertical for zero width)
-/// in local units. With guide, x is distance fraction (default u) and y is
+/// in local units. A path moves its outline. Any other node bends the picture
+/// inside its box on a grid, so content outside the box is cut off. With guide, x is distance fraction (default u) and y is
 /// normal offset (default centered). Guide pixels become local drawing units.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -532,6 +504,48 @@ pub struct Deform {
     y: Option<Formula>,
 }
 impl Deform {
+    /// False while a referenced sibling or guide is not resolved yet.
+    pub(crate) fn ready(&self, views: Option<&Bounds>) -> bool {
+        let missing = |b: &Bounds| {
+            self.references().any(|(id, path)| b.get(id).is_none_or(|v| path && v.2.is_none()))
+        };
+        !views.is_some_and(missing)
+    }
+    /// Move one point of a shape whose bounds are `r`.
+    pub(crate) fn map(
+        &self,
+        t: Sample,
+        r: skia_safe::Rect,
+        views: Option<&Bounds>,
+        p: Point,
+    ) -> Result<Point> {
+        let guide = self.guide.as_ref().and_then(|id| views?.get(id)?.2);
+        let (u, offset) = if r.width() > 0. {
+            ((p.x - r.left) / r.width(), p.y - r.center_y())
+        } else {
+            let span = r.height().max(f32::MIN_POSITIVE);
+            ((p.y - r.top) / span, r.center_x() - p.x)
+        };
+        let u = u.clamp(0., 1.);
+        let mut time = t;
+        time.source = p;
+        time.u = u.into();
+        let value = |e: &Option<Formula>, default| {
+            e.as_ref().map_or(default, |v| v.0.evaluate(time, views) as f32)
+        };
+        let (x, y) = guide.map_or((p.x, p.y), |_| (u, offset));
+        let (x, y) = (value(&self.x, x), value(&self.y, y));
+        ensure!(
+            x.abs() <= MAX_COORDINATE && y.abs() <= MAX_COORDINATE,
+            "invalid deform coordinates"
+        );
+        if let Some(g) = guide {
+            let (a, v) = g.position(x.clamp(0., 1.).into())?;
+            Ok(a + Point::new(-v.y, v.x) * y)
+        } else {
+            Ok(Point::new(x, y))
+        }
+    }
     pub(crate) fn references(&self) -> impl Iterator<Item = (&String, bool)> {
         self.expressions()
             .flat_map(Expression::targets)
