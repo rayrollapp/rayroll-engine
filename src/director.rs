@@ -285,32 +285,30 @@ impl<'a> Expansion<'a> {
             self.remaining -= count as usize;
             let component = take::<String>(node, "use")?;
             let stagger = take::<f64>(node, "stagger")?;
-            if component.is_none() {
-                // Import only referenced clips, before resolving the receiving node's vars.
-                if let Some(poses) = node
-                    .get_mut("rig")
-                    .and_then(|r| r.get_mut("poses"))
-                    .and_then(Value::as_object_mut)
-                    && let Some(layers) = poses.get("layers").and_then(Value::as_array)
-                {
-                    let imports: Vec<_> = layers
-                        .iter()
-                        .filter_map(|layer| {
-                            let key = layer["clip"].as_str()?;
-                            self.lib.poses.get_key_value(key)
-                        })
-                        .collect();
-                    for (key, clip) in imports {
-                        let clips = poses
-                            .entry("clips")
-                            .or_insert_with(|| json!({}))
-                            .as_object_mut()
-                            .context("expected pose clips object")?;
-                        if !clips.contains_key(key) {
-                            clips.insert(key.clone(), serde_json::to_value(clip)?);
-                        }
+            // Import only referenced clips, before resolving the receiving node's vars.
+            if let Some(poses) =
+                node.get_mut("rig").and_then(|r| r.get_mut("poses")).and_then(Value::as_object_mut)
+                && let Some(layers) = poses.get("layers").and_then(Value::as_array)
+            {
+                let imports: Vec<_> = layers
+                    .iter()
+                    .filter_map(|layer| {
+                        let key = layer["clip"].as_str()?;
+                        self.lib.poses.get_key_value(key)
+                    })
+                    .collect();
+                for (key, clip) in imports {
+                    let clips = poses
+                        .entry("clips")
+                        .or_insert_with(|| json!({}))
+                        .as_object_mut()
+                        .context("expected pose clips object")?;
+                    if !clips.contains_key(key) {
+                        clips.insert(key.clone(), serde_json::to_value(clip)?);
                     }
                 }
+            }
+            if component.is_none() {
                 self.lib.locals(node, None)?;
             }
             if stagger.is_some() && repeat.is_none() && component.is_none() {
@@ -634,8 +632,11 @@ impl Expansion<'_> {
         self.expand(&mut nodes, "nodes", &format!("{i}."), [0, 1])
             .with_context(|| format!("sequence[{i}].{}", self.path.join(".")))?;
         motion::stagger(&mut nodes, shot.stagger)?;
-        if let Some(camera) = shot.camera {
-            nodes = vec![json!({"kind":"group","camera":camera,"children":nodes})];
+        // Keep a shot's background outside the siblings being reordered or tracked.
+        if shot.camera.is_some()
+            || shot.background.is_some() && nodes.iter().any(|n| n.get("order").is_some())
+        {
+            nodes = vec![json!({"kind":"group","camera":shot.camera,"children":nodes})];
         }
         if let Some(mut color) = shot.background {
             self.lib.background(&mut color)?;
