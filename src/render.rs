@@ -723,11 +723,30 @@ impl Frame<'_> {
         let (w, h) = (rect.width(), rect.height());
         // A path bends its own outline. Other nodes bend their finished picture.
         let warp = n.deform.as_deref().filter(|_| n.kind != Kind::Path);
+        let bounds = Rect::from_wh(w, h);
+        let (mut from, mut to, mut indices) = (Vec::new(), Vec::new(), Vec::new());
         if let Some(d) = warp {
             if !d.ready(Some(views)) {
                 return Ok(());
             }
-            d.map(t, Rect::from_wh(w, h), Some(views), sk::Point::default())?;
+            // Stretch the recorded picture over a grid whose corners follow the formula.
+            const N: usize = 32;
+            for j in 0..=N {
+                for i in 0..=N {
+                    let p = sk::Point::new(w * i as f32 / N as f32, h * j as f32 / N as f32);
+                    let mapped = d.map(t, bounds, Some(views), p)?;
+                    if self.checking {
+                        continue;
+                    }
+                    to.push(mapped);
+                    from.push(p);
+                    if i < N && j < N {
+                        let a = (j * (N + 1) + i) as u16;
+                        let b = a + N as u16 + 1;
+                        indices.extend([a, a + 1, b, a + 1, b + 1, b]);
+                    }
+                }
+            }
         }
         if self.checking {
             if let Content::Group(children) = &mut layer.content {
@@ -738,7 +757,6 @@ impl Frame<'_> {
             }
             return Ok(());
         }
-        let bounds = Rect::from_wh(w, h);
         let m = c.local_to_device_as_3x3();
         if n.clip || wipe < 1. {
             c.clip_rect(Rect::from_wh(w * wipe, h), None, true);
@@ -823,23 +841,8 @@ impl Frame<'_> {
             }
         }
         let c = outer;
-        if let Some(d) = warp {
-            // Stretch the recorded picture over a grid whose corners follow the formula.
-            const N: usize = 32;
+        if warp.is_some() {
             let picture = recorder.finish_recording_as_picture(None).context("deform picture")?;
-            let (mut from, mut to, mut indices) = (Vec::new(), Vec::new(), Vec::new());
-            for j in 0..=N {
-                for i in 0..=N {
-                    let p = sk::Point::new(w * i as f32 / N as f32, h * j as f32 / N as f32);
-                    to.push(d.map(t, bounds, Some(views), p)?);
-                    from.push(p);
-                    if i < N && j < N {
-                        let a = (j * (N + 1) + i) as u16;
-                        let b = a + N as u16 + 1;
-                        indices.extend([a, a + 1, b, a + 1, b + 1, b]);
-                    }
-                }
-            }
             let mut paint = Paint::default();
             paint.set_shader(picture.to_shader(None, sk::FilterMode::Linear, None, &bounds));
             let white = vec![Color::WHITE; to.len()];
@@ -875,10 +878,14 @@ impl Layer {
         guide: Option<&Measured>,
         views: Option<&Bounds>,
     ) -> Result<()> {
-        if let (Content::Shape(Some(p)), Some(d)) = (&mut self.content, &self.node.deform)
+        if let Content::Shape(Some(p)) = &mut self.content
             && self.node.kind == Kind::Path
         {
-            p.deform(t, d, views)?;
+            if let Some(d) = &self.node.deform {
+                p.deform(t, d, views)?;
+            } else if self.node.morph.as_ref().is_some_and(|m| !m.also.is_empty()) {
+                p.prepare_morph(t)?;
+            }
         }
         if let Some(curve) = &self.node.curve
             && let Content::Shape(geometry) = &mut self.content

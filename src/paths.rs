@@ -356,6 +356,12 @@ impl Geometry {
         self.bounds
     }
 
+    // Validate additive morphs even without a guide and reuse the result for painting.
+    pub fn prepare_morph(&mut self, t: Sample) -> Result<()> {
+        self.warped = None;
+        self.warped = Some(self.full_path(t)?);
+        Ok(())
+    }
     pub fn full_path(&self, t: Sample) -> Result<Path> {
         if let Some(p) = &self.warped {
             Ok(p.clone())
@@ -368,7 +374,10 @@ impl Geometry {
                     .and_then(|p| p.interpolate(target, 1. / (1. + w)))
                     .and_then(|p| p.interpolate(&self.original, 1. + w));
             }
-            path.context("morph interpolation failed")
+            let path = path.context("morph interpolation failed")?;
+            ensure!(path.is_finite(), "nonfinite morph geometry");
+            check_bounds(&path)?;
+            Ok(path)
         } else {
             Ok(self.original.clone())
         }

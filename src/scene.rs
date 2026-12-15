@@ -1059,12 +1059,16 @@ impl Node {
     pub(crate) fn svg_geometry(&self) -> bool {
         self.deforms().next().is_some()
             || self.rig.is_some()
-            || self.elements.iter().any(|e| e.mesh.is_some())
+            || self
+                .elements
+                .iter()
+                .any(|e| e.mesh.is_some() || e.morph.as_ref().is_some_and(|m| !m.also.is_empty()))
     }
     pub(crate) fn needs_geometry_pass(&self) -> bool {
         self.guide().is_some()
             || self.overlay()
             || self.svg_geometry()
+            || self.morph.as_ref().is_some_and(|m| !m.also.is_empty())
             || self.camera.is_some()
             || self.tilted()
             || matches!(self.z, Value::Keyframes(_))
@@ -1530,6 +1534,7 @@ impl Node {
             _ => 0.,
         });
         if let Some(mask) = &self.mask {
+            ensure!(mask.attach.is_none(), "mask root cannot attach to a bone");
             ensure!(
                 mask.guide().is_none() && mask.references().next().is_none(),
                 "mask root cannot follow a sibling"
