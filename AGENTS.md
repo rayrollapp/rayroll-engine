@@ -17,7 +17,12 @@ rayroll-engine is a small, programmable visual engine. Maximize what authors can
 
 For rayroll-engine scenes, animations, templates and size optimizations, use `$rayroll-engine`. If the skill is unavailable in your client, read [SKILL.md](.agents/skills/rayroll-engine/SKILL.md) directly. The [math reference](.agents/skills/rayroll-engine/references/math.md) lists every expression function and shows how to combine geometry, motion and physics.
 
-- Keep distinctive silhouettes, poses, material layers and timing intentional. Describe repeated detail once with `repeat`, stable seeds and per-copy variation. Prefer native JSON over generating hundreds of near-identical nodes with Python or another external script.
+- Choose the visual style, environment, lighting and color palette independently for each project, based on the subject, narrative and emotional intent. Technical examples demonstrate engine capabilities only and carry no artistic preference. Avoid carrying over aesthetic choices from previous projects unless requested.
+- Keep distinctive silhouettes, poses, material layers and timing intentional. Describe repeated detail once with `repeat`, stable seeds and per-copy variation.
+- Use external scripts as needed to author, assemble and serialize compact scene definitions, especially for long productions. Scripts can assemble distinct shots, import timestamps and populate templates with unique content.
+- Keep procedural repetition, mathematical geometry, variation, animation and physics in rayroll-engine. Do not use scripts to expand behavior the engine can express natively into individual nodes or baked keyframes.
+- Minimize authoring effort and generated JSON complexity while preserving visual quality. Evaluate both the resulting scene and any supporting generators. Doubling a particle count should change one number. Adding a narrated section may add a shot.
+- If a necessary behavior cannot be expressed natively, identify the missing engine capability before introducing an external workaround.
 - Reuse `vars` for local calculations, `library.functions` for formulas, components for groups and sibling references for shared geometry. Check the existing primitives before proposing new engine code.
 - Preserve composition, detail density, resolution, frame rate and motion continuity when reducing size. If exact placement matters, keep authored values. A new seed changes the scene. A size target applies only when requested.
 - Validate the authored scene. `check` tests scene validity. For a requested video, inspect the resulting motion around transitions and contact frames before judging visual quality.
@@ -32,10 +37,10 @@ For rayroll-engine scenes, animations, templates and size optimizations, use `$r
 ```json
 {
   "width": 640, "height": 360, "fps": 30, "duration": 2,
-  "background": "#101820",
+  "background": "#FFF4DE",
   "nodes": [
     {
-      "kind": "ellipse", "id": "dot", "fill": "#40DDB0",
+      "kind": "ellipse", "id": "dot", "fill": "#00786B",
       "width": 48, "height": 48, "y": 156,
       "x": [{"time": 0, "value": 40, "easing": "ease_in_out"}, {"time": 1.5, "value": 552}]
     }

@@ -9,11 +9,17 @@ Work from the repository root. Read the [math reference](references/math.md) for
 
 ## Plan the motion
 
+- Choose the visual style, environment, lighting and color palette independently for each project, based on the subject, narrative and emotional intent. Technical examples demonstrate engine capabilities only and carry no artistic preference. Avoid carrying over aesthetic choices from previous projects unless requested.
 - Identify what the viewer should follow, which shapes define the silhouette, where contacts occur and which details can vary. Keep intentional asymmetry and art-directed timing.
 - Choose a shared driver for each relationship. A moving curve can supply an outline, an attachment point, a tangent and dozens of offsets. Change the driver once to move them together.
 - Get the current schema with `cargo run --quiet --locked -- schema`. Use `schema project` for sequences or `schema library` for reusable definitions. Consult the reference for expression syntax and units that the schema omits.
 
 ## Replace duplication with rules
+
+- Use external scripts as needed to author, assemble and serialize compact scene definitions, especially for long productions. Scripts can assemble distinct shots, import timestamps and populate templates with unique content.
+- Keep procedural repetition, mathematical geometry, variation, animation and physics in rayroll-engine. Do not use scripts to expand behavior the engine can express natively into individual nodes or baked keyframes.
+- Minimize authoring effort and generated JSON complexity while preserving visual quality. Evaluate both the resulting scene and any supporting generators. Doubling a particle count should change one number. Adding a narrated section may add a shot.
+- If a necessary behavior cannot be expressed natively, identify the missing engine capability before introducing an external workaround.
 
 | Repeated work | Use |
 |---|---|
@@ -46,7 +52,7 @@ For example, one definition produces 350 moving highlights. The positions and ph
      "x":"=pick(0,-80,width)+12*sin(TAU*progress+phase)",
      "y":"=lerp(280,530,depth)+2*cos(TAU*progress+phase)",
      "width":"=pick(1200,12,95)*(0.6+depth)","height":"=0.6+2*depth",
-     "fill":"=hsl(pick(1600,155,188),40,pick(2000,35,82))",
+     "fill":"=hsl(pick(1600,40,65),70,pick(2000,85,100))",
      "opacity":"=pick(2400,.07,.32)*(.7+.3*cos(2*TAU*progress+phase))"}
   ]}]
 }

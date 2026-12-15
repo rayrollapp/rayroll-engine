@@ -92,13 +92,13 @@ Here the gold dot moves horizontally. The white marker stays on the rail and gro
 
 ```json
 {
-  "width":320,"height":200,"duration":3,"background":"#102134",
+  "width":320,"height":200,"duration":3,"background":"#FFF1D6",
   "nodes":[
     {"kind":"path","id":"rail","path":"M20 150Q160 10 300 150",
-     "fill":"#00000000","stroke":"#87ADC9","stroke_width":2},
+     "fill":"#00000000","stroke":"#426982","stroke_width":2},
     {"kind":"ellipse","id":"probe","x":"=14+280*progress","y":54,
-     "width":12,"height":12,"fill":"#FFC464"},
-    {"kind":"ellipse","fill":"#FFFFFF",
+     "width":12,"height":12,"fill":"#CD542A"},
+    {"kind":"ellipse","fill":"#25304C",
      "vars":{"p":"=nearestU(rail,probe.centerX,probe.centerY)",
              "d":"=distanceToPath(rail,probe.centerX,probe.centerY)",
              "r":"=3+5*(1-smoothstep(15,60,d))"},
@@ -173,14 +173,14 @@ A planted foot stays still for a fraction d of each step cycle, then swings forw
 
 ```json
 {
-  "width":480,"height":240,"duration":4,"background":"#16222B",
+  "width":480,"height":240,"duration":4,"background":"#E0F3EA",
   "library":{"functions":{
     "plant":{"args":["p","d"],"body":"floor(p)+smoothstep(d,1,p%1)"},
     "hipX":{"args":["t"],"body":"60+80*t"}}},
   "nodes":[
     {"kind":"path","id":"ground","path":"M0 200Q120 170 240 195T480 185",
      "fill":"#00000000","stroke":"#6F8C7A","stroke_width":3},
-    {"kind":"curve","repeat":2,"fill":"#00000000","stroke":"#F3BD77","stroke_width":6,
+    {"kind":"curve","repeat":2,"fill":"#00000000","stroke":"#80532E","stroke_width":6,
      "stroke_join":"round","stroke_cap":"round",
      "vars":{"p":"=1.25*time+.5*index","hx":"=hipX(time)",
        "hy":"=pointY(ground,nearestU(ground,hx,190))-88",
@@ -225,10 +225,10 @@ Here the ball travels right at 44 px/s. It releases at 0.5 s with its bottom at 
 
 ```json
 {
-  "width":320,"height":240,"duration":3,"background":"#16222B",
+  "width":320,"height":240,"duration":3,"background":"#F0E8FF",
   "nodes":[{"kind":"group","x":140,"y":20,"width":40,"height":40,
     "ballistic":{"acceleration":[0,900],"floor":160,"restitution":0.6},
-    "children":[{"kind":"ellipse","fill":"#FFC464",
+    "children":[{"kind":"ellipse","fill":"#7541BC",
       "vars":{"k":"=.35*smoothstep(-.02,0,bounceTime)*exp(-14*max(bounceTime,0))"},
       "width":"=40*(1+k)","height":"=40*(1-k)","x":"=-20*k","y":"=40*k"}]}]
 }
