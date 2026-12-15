@@ -570,3 +570,77 @@ fn outer_ik_targets_and_group_rigs_share_parent_coordinates() {
     let error = format!("{:#}", scene.validate(&dir.0).unwrap_err());
     assert!(error.contains("unknown attachment bone missing"), "{error}");
 }
+
+#[test]
+fn further_morph_targets_add_their_own_offsets() {
+    let wide = json!({"to":"M10 10L40 10L40 20L10 20Z","progress":1,
+        "also":[{"to":"M10 10L20 10L20 40L10 40Z","progress":0.5}]});
+    let scene = common::scene(
+        json!([{"kind":"path","path":"M10 10L20 10L20 20L10 20Z","morph":wide}]),
+        64,
+        10,
+        1.,
+    );
+    let dir = common::scratch("morph");
+    let mut r = Renderer::new(&scene, &dir.0).unwrap();
+    let p = r.frame(0).unwrap();
+    // A plain blend toward the second target would pull the first one back.
+    assert_eq!(pixel(p, 37, 27), [255; 3]);
+    assert_eq!(pixel(p, 37, 33), [0; 3]);
+    assert_eq!(pixel(p, 43, 15), [0; 3]);
+}
+
+#[test]
+fn order_repaints_svg_elements_and_native_siblings() {
+    let up = json!([{"time":0,"value":0,"easing":"step"},{"time":0.3,"value":1,"easing":"step"},
+        {"time":0.6,"value":-1}]);
+    let (dir, _) = fixture(
+        r##"<g transform="translate(2 0)"><rect id="red" x="8" y="8" width="20" height="20" fill="#ff0000"/></g>
+        <rect id="blue" x="18" y="18" width="20" height="20" fill="#0000ff"/>"##,
+        json!([]),
+    );
+    let scene = common::scene(
+        json!([{"kind":"svg","src":"world.svg","elements":[{"target":"#red","order":up,"x":2},
+            {"target":"#blue","opacity":1}]},
+        {"kind":"rectangle","x":40,"y":40,"width":12,"height":12,"fill":"#ff0000","order":up},
+        {"kind":"rectangle","x":46,"y":46,"width":12,"height":12,"fill":"#0000ff"}]),
+        64,
+        10,
+        1.,
+    );
+    scene.validate_frames(&dir.0).unwrap();
+    let mut r = Renderer::new(&scene, &dir.0).unwrap();
+    for (frame, top) in [(0, [0, 0, 255]), (4, [255, 0, 0]), (8, [0, 0, 255]), (4, [255, 0, 0])] {
+        let p = r.frame(frame).unwrap();
+        assert_eq!(pixel(p, 25, 25), top, "svg frame {frame}");
+        assert_eq!(pixel(p, 49, 49), top, "native frame {frame}");
+        assert_eq!(pixel(p, 14, 12), [255, 0, 0]);
+        assert_eq!(pixel(p, 35, 35), [0, 0, 255]);
+    }
+}
+
+#[test]
+fn deform_bends_any_node_and_mesh_bends_straight_edges() {
+    let (dir, _) = fixture(r#"<path id="box" fill="white" d="M40 44H60V60H40Z"/>"#, json!([]));
+    let lean = json!({"y":"=sourceY+12*u"});
+    let scene = common::scene(
+        json!([{"kind":"group","x":4,"y":4,"width":24,"height":30,"deform":lean,"children":[
+            {"kind":"rectangle","width":24,"height":12,"fill":"#ffffff"}]},
+        {"kind":"svg","src":"world.svg","elements":[{"target":"#box","mesh":{"pins":[
+            [[0,0],[0,-8],[0,0]],[[0,0],[0,0],[0,0]]]}}]}]),
+        64,
+        10,
+        1.,
+    );
+    scene.validate_frames(&dir.0).unwrap();
+    let mut r = Renderer::new(&scene, &dir.0).unwrap();
+    let p = r.frame(0).unwrap();
+    // The right side of the group slides down by 12 pixels.
+    assert_eq!(pixel(p, 6, 6), [255; 3]);
+    assert_eq!(pixel(p, 25, 6), [0; 3]);
+    assert_eq!(pixel(p, 25, 22), [255; 3]);
+    // The straight top edge rises in the middle and stays put at the corners.
+    assert_eq!(pixel(p, 50, 39), [255; 3]);
+    assert_eq!(pixel(p, 42, 39), [0; 3]);
+    assert_eq!(pixel(p, 58, 39), [0; 3]);
+}
