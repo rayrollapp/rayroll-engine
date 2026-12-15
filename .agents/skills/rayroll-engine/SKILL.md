@@ -30,12 +30,15 @@ Work from the repository root. Read the [math reference](references/math.md) for
 | Separate nodes per letter or word | `split` on a text node inside a row group |
 | Retyped numbers, counters and chart labels | `{=expr:N}` text placeholders with `nth(i,...)` for data |
 | Hand-keyed foot plants and rope ends | A staircase step function, path readers and ropes pinned to library functions of time, as in the [walk](references/math.md#two-bone-motion) and [kite](references/math.md#rope-and-taper) examples |
+| Coordinating limbs, props and expressions | [Rigs and poses](references/math.md#svg-rigs-and-poses) on an SVG or a group, with joint limits, `prefer` angles, IK targets with a tip `angle`, shared `outer` targets, `boneX`/`boneY` reads of another character's bones, attachments with weights, mesh pins, `order` with `relative_to` and timed pose layers |
+| Combining facial shapes | One `morph` with further targets in `also`, each on its own weight |
+| Bending a picture, text or group | `deform` on the node, the same formulas as a path |
 
 For example, one definition produces 350 moving highlights. The positions and phases stay stable when seeking. The shared blur reduces per-shape filtering. Group blur can change how overlapping marks blend, so use it where the combined appearance fits.
 
 ```json
 {
-  "width": 960, "height": 540, "fps": 30, "duration": 4, "background": "#092C36",
+  "width": 960, "height": 540, "fps": 30, "duration": 4, "background": "#79BBD5",
   "library": {"functions": {"pick": {"args": ["seed","lo","hi"], "body": "random(index+seed,lo,hi)"}}},
   "nodes": [{"kind":"group","blur":1.4,"children":[
     {"kind":"ellipse","repeat":350,
