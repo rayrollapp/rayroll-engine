@@ -222,14 +222,14 @@ impl Route {
         Ok(Some(Self { track: track.clone(), measured }))
     }
     pub fn sample(&self, t: Sample) -> Result<(Point, f32)> {
-        self.measured.at(self.track.progress.unit_sample(t)?, self.track.orient)
+        self.measured.at(self.track.progress.unit_sample(t)?.into(), self.track.orient)
     }
 }
 impl Measured {
     pub fn is_empty(&self) -> bool {
         self.length == 0.
     }
-    pub fn at(&self, progress: f32, orient: bool) -> Result<(Point, f32)> {
+    pub fn at(&self, progress: f64, orient: bool) -> Result<(Point, f32)> {
         let (point, tangent) = self.position(progress)?;
         let angle = || tangent.y.atan2(tangent.x).to_degrees();
         Ok((point, if orient { angle() } else { 0. }))
@@ -258,14 +258,15 @@ impl Measured {
                     let d = (q - (a + v * u)).length() as f64;
                     if d < best.1 {
                         let local = start + span * ((i - 1) as f32 + u) / steps as f32;
-                        let mut f = ((base + f64::from(local)) / self.length) as f32;
-                        if base > 0. && f64::from(f) * self.length <= base {
+                        // Stay on this contour when rounding lands on a gap.
+                        let mut f = (base + f64::from(local)) / self.length;
+                        while base > 0. && f * self.length <= base {
                             f = f.next_up();
                         }
-                        if f64::from(f) * self.length > end {
+                        while f * self.length > end {
                             f = f.next_down();
                         }
-                        best = (f.into(), d);
+                        best = (f, d);
                     }
                     a = b;
                 }
@@ -275,8 +276,8 @@ impl Measured {
         }
         Ok(best)
     }
-    pub fn position(&self, progress: f32) -> Result<(Point, Point)> {
-        let distance = f64::from(progress) * self.length;
+    pub fn position(&self, progress: f64) -> Result<(Point, Point)> {
+        let distance = progress * self.length;
         // Preserve the previous contour at exact internal boundaries, but always
         // sample the final endpoint even if the last span was lost to rounding.
         let (contour, local) = if progress >= 1. {

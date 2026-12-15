@@ -276,6 +276,52 @@ fn nearest_point_uses_parent_space_and_never_bridges_contours() {
 }
 
 #[test]
+fn nearest_point_stays_on_a_tiny_contour_between_long_ones() {
+    let base = Path::new(".");
+    // The short middle stroke is far smaller than one 32-bit step of the fraction.
+    let s = scene(
+        json!([
+            {"kind":"path","id":"p","opacity":0,
+             "path":"M0 0 L8000001 0 M20 500 L20 500.2 M0 1000 L8000000 1000"},
+            {"kind":"rectangle","width":3,"height":3,"x":"=pointX(p,nearestU(p,20,500.1))",
+             "y":"=pointY(p,nearestU(p,20,500.1))-480"}
+        ]),
+        64,
+        10,
+        1.,
+    );
+    s.validate_frames(base).unwrap();
+    let mut r = Renderer::new(&s, base).unwrap();
+    assert!(lit(r.frame(0).unwrap(), 21, 21));
+}
+
+#[test]
+fn nearest_point_keeps_its_contour_at_exact_boundaries() {
+    let base = Path::new(".");
+    let probe = |x: u32, y: u32| {
+        json!({"kind":"rectangle","width":3,"height":3,
+            "x":format!("=20*pointX(p,nearestU(p,{x},{y}))"),
+            "y":format!("=4*pointY(p,nearestU(p,{x},{y}))")})
+    };
+    for (path, far) in [("M0 0H1 M0 10H2", 2), ("M0 0H1 M0 10H3", 3), ("M0 0H3 M0 10H1", 1)] {
+        let near = if far == 1 { 3 } else { 1 };
+        let s = scene(
+            json!([{"kind":"path","id":"p","opacity":0,"path":path},
+                probe(0, 10), probe(far, 10), probe(near, 0), probe(0, 0)]),
+            64,
+            10,
+            1.,
+        );
+        s.validate_frames(base).unwrap();
+        let mut r = Renderer::new(&s, base).unwrap();
+        let f = r.frame(0).unwrap();
+        for (x, y) in [(1, 41), (20 * far as usize + 1, 41), (20 * near as usize + 1, 1), (1, 1)] {
+            assert!(lit(f, x.min(62), y), "{path} misses {x},{y}");
+        }
+    }
+}
+
+#[test]
 fn reject_invalid_release_and_nearest_queries() {
     for extra in [
         json!({"release":{"at":0}}),

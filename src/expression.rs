@@ -94,7 +94,7 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     }
 }
 
-type Reader = fn(&Measured, f32, f32) -> Result<f64>;
+type Reader = fn(&Measured, f64, f64) -> Result<f64>;
 fn reader(name: &str) -> Option<Reader> {
     Some(match name {
         "pointX" => |p, u, _| Ok(p.position(u)?.0.x.into()),
@@ -103,8 +103,8 @@ fn reader(name: &str) -> Option<Reader> {
         "normalY" => |p, u, _| Ok(p.position(u)?.1.x.into()),
         "tangentAngle" => |p, u, _| Ok(p.at(u, true)?.1.into()),
         "pathLength" => |p, _, _| Ok(p.length),
-        "nearestU" => |p, x, y| Ok(p.nearest(Point::new(x, y))?.0),
-        "distanceToPath" => |p, x, y| Ok(p.nearest(Point::new(x, y))?.1),
+        "nearestU" => |p, x, y| Ok(p.nearest(Point::new(x as f32, y as f32))?.0),
+        "distanceToPath" => |p, x, y| Ok(p.nearest(Point::new(x as f32, y as f32))?.1),
         _ => return None,
     })
 }

@@ -141,7 +141,7 @@ impl Curve {
     ) -> Result<(Center, f32)> {
         t.u = u;
         if let Some(g) = guide {
-            let (origin, tangent) = g.position(u as f32)?;
+            let (origin, tangent) = g.position(u)?;
             t.guide = Basis { origin, tangent, length: g.length };
         }
         let (x, y) = (self.x.evaluate(t, views), self.y.evaluate(t, views));
