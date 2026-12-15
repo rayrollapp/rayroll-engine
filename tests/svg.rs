@@ -488,3 +488,85 @@ fn mesh_reveal_measures_the_warped_path_before_trimming() {
     assert_eq!(pixel(p, 22, 12), [255; 3]);
     assert_eq!(pixel(p, 26, 12), [0; 3]);
 }
+
+fn arm(ik: Value) -> Value {
+    json!({"bones":[{"name":"a","pivot":[20,10]},{"name":"b","parent":"a","pivot":[20,20]},
+        {"name":"c","parent":"b","pivot":[20,30]}],"ik":[ik]})
+}
+
+#[test]
+fn ik_angle_fixes_the_tip_bone_and_strict_reports_a_miss() {
+    let hand = r#"<path id="part" stroke="white" stroke-width="4" d="M20 30V40"/>"#;
+    let part = json!([{"target":"#part","attach":{"bone":"c"}}]);
+    let ik = json!({"root":"a","bone":"c","tip":[20,40],"x":40,"y":20,"angle":-90,"strict":true});
+    let (dir, mut scene) = fixture(hand, part);
+    scene.nodes[0].rig = Some(serde_json::from_value(arm(ik.clone())).unwrap());
+    scene.validate_frames(&dir.0).unwrap();
+    let mut r = Renderer::new(&scene, &dir.0).unwrap();
+    let p = r.frame(0).unwrap();
+    // The hand lies flat and ends on the target instead of pointing along the forearm.
+    for x in [32, 35, 38] {
+        assert_eq!(pixel(p, x, 20), [255; 3]);
+        assert_eq!(pixel(p, x, 25), [0; 3]);
+    }
+    assert_eq!(pixel(p, 43, 20), [0; 3]);
+    let mut far = ik;
+    far["x"] = json!(200);
+    scene.nodes[0].rig = Some(serde_json::from_value(arm(far)).unwrap());
+    let error = format!("{:#}", scene.validate_frames(&dir.0).unwrap_err());
+    assert!(error.contains("IK target for c is out of reach"), "{error}");
+    assert!(error.contains("beyond its full reach of 20.0"), "{error}");
+    // A wrist limit that forbids the requested angle leaves the real tip short.
+    let mut wrist =
+        arm(json!({"root":"a","bone":"c","tip":[20,40],"x":40,"y":20,"angle":-90,"strict":true}));
+    wrist["bones"][2]["limits"] = json!([80, 100]);
+    scene.nodes[0].rig = Some(serde_json::from_value(wrist).unwrap());
+    let error = format!("{:#}", scene.validate_frames(&dir.0).unwrap_err());
+    assert!(error.contains("IK target for c is out of reach"), "{error}");
+    assert!(error.contains("bone c stopped at its joint limit"), "{error}");
+}
+
+#[test]
+fn strict_ik_names_minimum_reach_and_joint_limits() {
+    for (limits, x, y, cause) in [
+        (json!(null), 22, 12, "inside its minimum reach of 16.0"),
+        (json!([0, 0]), 30, 25, "bone b stopped at its joint limit"),
+    ] {
+        let rig = json!({"bones":[{"name":"a","pivot":[20,10]},
+            {"name":"b","parent":"a","pivot":[20,30],"limits":limits}],
+            "ik":[{"root":"a","bone":"b","tip":[20,34],"x":x,"y":y,"strict":true}]});
+        let (dir, scene) = rig_fixture(json!([]), rig);
+        let error = format!("{:#}", scene.validate_frames(&dir.0).unwrap_err());
+        assert!(error.contains("IK target for b is out of reach"), "{error}");
+        assert!(error.contains(cause), "{error}");
+    }
+}
+
+#[test]
+fn outer_ik_targets_and_group_rigs_share_parent_coordinates() {
+    let (dir, _) = fixture(r#"<circle id="part" cx="20" cy="50" r="4" fill="white"/>"#, json!([]));
+    let rig = json!({"bones":[{"name":"a","pivot":[20,10]},{"name":"b","parent":"a","pivot":[20,30]}],
+        "ik":[{"root":"a","bone":"b","tip":[20,50],"x":30,"y":26,"outer":true,"strict":true}]});
+    // The SVG is drawn at half size, moved and turned. The group uses the same numbers.
+    let mut scene = common::scene(
+        json!([{"kind":"svg","src":"world.svg","x":10,"y":6,"width":32,"height":32,"rig":rig,
+            "elements":[{"target":"#part","attach":{"bone":"b"}}]},
+        {"kind":"group","x":30,"y":30,"width":64,"height":64,"rotation":90,"anchor_x":0,"anchor_y":0,
+            "rig":{"bones":rig["bones"],"ik":[{"root":"a","bone":"b","tip":[20,50],
+                "x":10,"y":50,"outer":true,"strict":true}]},
+            "children":[{"kind":"ellipse","attach":{"bone":"b"},"x":16,"y":46,"width":8,"height":8,
+                "fill":"#ff0000"}]}]),
+        64,
+        10,
+        1.,
+    );
+    scene.validate_frames(&dir.0).unwrap();
+    let p = Renderer::new(&scene, &dir.0).unwrap().frame(0).unwrap().to_vec();
+    assert_eq!(pixel(&p, 30, 26), [255; 3]);
+    assert_eq!(pixel(&p, 20, 31), [0; 3]);
+    assert_eq!(pixel(&p, 10, 50), [255, 0, 0]);
+    scene.nodes[1].children[0].attach =
+        Some(serde_json::from_value(json!({"bone":"missing"})).unwrap());
+    let error = format!("{:#}", scene.validate(&dir.0).unwrap_err());
+    assert!(error.contains("unknown attachment bone missing"), "{error}");
+}
