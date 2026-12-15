@@ -1,69 +1,106 @@
 ---
 name: rayroll-engine
-description: Author, revise, debug or compact rayroll-engine JSON scenes, shots, components and animations. Use for procedural detail, linked geometry, character motion, physical effects and source-size targets while preserving visual quality.
+description: Author, revise, debug or compact rayroll-engine JSON scenes, animations and sequences in Velora. Use for building any subject from maths, linked geometry, natural motion, light, rigs, physics, camera work, cuts, templates and source-size targets.
 ---
 
-# rayroll-engine scene authoring
+# Build scenes from rules
 
-Work from the repository root. Read the [math reference](references/math.md) for the relevant technique before building a workaround. It includes runnable scenes for [nearest points](references/math.md#nearest-points), [release and impact](references/math.md#ballistics-and-impacts), moving guides, two-bone IK and ropes.
+rayroll-engine draws what formulas describe. Work out how the subject is built and what moves it, express that once, and let shapes, copies, contacts and light read it. A small change to an existing scene can go straight to its source.
 
-## Plan the motion
+## Keep the user informed
 
-- Choose the visual style, environment, lighting and color palette independently for each project, based on the subject, narrative and emotional intent. Technical examples demonstrate engine capabilities only and carry no artistic preference. Avoid carrying over aesthetic choices from previous projects unless requested.
-- Identify what the viewer should follow, which shapes define the silhouette, where contacts occur and which details can vary. Keep intentional asymmetry and art-directed timing.
-- Choose a shared driver for each relationship. A moving curve can supply an outline, an attachment point, a tangent and dozens of offsets. Change the driver once to move them together.
-- Get the current schema with `cargo run --quiet --locked -- schema`. Use `schema project` for sequences or `schema library` for reusable definitions. Consult the reference for expression syntax and units that the schema omits.
+The user sees nothing while you think. Before every long step say in one short, plain line what you are about to do, such as planning the movement, writing the scene, checking it or rendering. Say it before you start thinking, not after. If planning runs long, decide the open point, say what you chose and write the scene. Name any problem when you find it. If you skip a step on this page or cannot meet it, say which one and why.
 
-## Replace duplication with rules
+## Open the core pages together
 
-- Use external scripts as needed to author, assemble and serialize compact scene definitions, especially for long productions. Scripts can assemble distinct shots, import timestamps and populate templates with unique content.
-- Keep procedural repetition, mathematical geometry, variation, animation and physics in rayroll-engine. Do not use scripts to expand behavior the engine can express natively into individual nodes or baked keyframes.
-- Minimize authoring effort and generated JSON complexity while preserving visual quality. Evaluate both the resulting scene and any supporting generators. Doubling a particle count should change one number. Adding a narrated section may add a shot.
-- If a necessary behavior cannot be expressed natively, identify the missing engine capability before introducing an external workaround.
+Nearly every scene needs these, so open them all at once, one read per page in the same message. Joining them into a single command cuts the output off. The pages are [build from maths](guides/build-from-maths.md), [every field](references/fields.md), [authoring](references/authoring.md), [math](references/math.md), [components](references/components.md) and [geometry](references/geometry.md).
 
-| Repeated work | Use |
+## Decide
+
+1. Keep everything the brief fixes: subject, events, order, duration, size, supplied artwork and style.
+2. Name the two or three facts that make this subject recognizable and the one thing the viewer should follow. For every living thing or object the story depends on, also name its closest lookalike and the visible differences in body, proportion, posture and movement. Build those differences first. If a viewer would name the lookalike, it is wrong.
+3. Choose the look with the steps below, unless the brief or existing artwork already sets it.
+4. Add no creature, prop or drifting decoration that the brief did not ask for. Fill an empty frame by moving the camera closer or placing the subject better. If the story truly needs an addition, tell the user what and why before building it.
+5. Break the subject into generators and drivers. No page is named after a subject, so a missing subject is normal.
+
+### Choose the look
+
+Left alone, every run makes the same picture of a subject. Told to avoid it, every run makes the same second one. So let chance pick, and keep this short.
+
+1. In one message write two options each for **place and light** and **drawing manner**, a few words per option, none of them the expected picture. Then draw with `echo $((RANDOM%2+1)) $((RANDOM%2+1))` and keep the result. Colors follow from the light you drew.
+2. Take the viewpoint that shows the main action most clearly and that the formulas in these pages can build.
+3. Tell the user the result in one line and start. Spend no more thought on the look.
+
+One light explains every highlight and shadow, and one accent color appears only where the eye should go. Finish matters more than novelty: a simple look with solid edges, believable material and clean shadows beats an unusual one that is half built.
+
+## Open more only if the task needs it
+
+| Task | Page |
 |---|---|
-| Copies with small differences | `repeat`, `index`, `count`, optional `stagger` and stable `random` seeds |
-| Shared calculations or controls | Node `vars`, `library.functions`, typed `${name}` slots and component `props` |
-| Similar silhouettes with distinct motion | One path with `deform`, a parametric `curve`, or a ribbon with a width profile |
-| Copied positions and rotation tracks | Sibling bounds, path readers, `follow` and `ik2X` / `ik2Y` |
-| Sampling many points to estimate proximity | `distanceToPath` for pixels or `nearestU` for a fraction to pass to `pointX` and `pointY` |
-| Duplicating an object to start free fall | `release.at` on independent free-layout `x` and `y` tracks. Share the attachment formula with the moving object. Direct release from `follow` is unsupported. |
-| Hand-scheduled landings | `on_impact` with `ballistic` or `release` for a fixed horizontal boundary |
-| Squash timed by hand at each bounce | `bounceTime` under `ballistic.floor`, applied to `width` and `height` |
-| Motion that depends on the previous frame, such as particles bouncing off a drawn shape | `simulate` with named `state` and per-tick `step` rules that query still sibling paths |
-| Hand-animated falls, stacks and collisions between solid objects | Sibling `body` nodes with fixed paths as walls and floors, as in [rigid bodies](references/math.md#rigid-bodies) |
-| Separate nodes per letter or word | `split` on a text node inside a row group |
-| Retyped numbers, counters and chart labels | `{=expr:N}` text placeholders with `nth(i,...)` for data |
-| Hand-keyed foot plants and rope ends | A staircase step function, path readers and ropes pinned to library functions of time, as in the [walk](references/math.md#two-bone-motion) and [kite](references/math.md#rope-and-taper) examples |
-| Coordinating limbs, props and expressions | [Rigs and poses](references/math.md#svg-rigs-and-poses) on an SVG or a group, with joint limits, `prefer` angles, IK targets with a tip `angle`, shared `outer` targets, `boneX`/`boneY` reads of another character's bones, attachments with weights, mesh pins, `order` with `relative_to` and timed pose layers |
-| Combining facial shapes | One `morph` with further targets in `also`, each on its own weight |
-| Bending a picture, text or group | `deform` on the node, the same formulas as a path |
+| Camera, framing, cuts, pacing | [Camera and story](guides/camera-and-story.md) |
+| Formula, spring, rope, flight, solid bodies or stepped state | [Choosing physics](guides/physics/choosing-physics.md) |
+| Skeletons, IK, SVG artwork | [Rigging](guides/characters/rigging.md), then [controls](references/rig-controls.md) |
+| Steps, hands meeting, faces | [Walking](guides/characters/walking-and-running.md), [hands](guides/characters/hands-and-interactions.md), [faces](guides/characters/facial-animation.md) |
+| Charts, titles, counters | [Information design](guides/production/motion-graphics.md), [type](guides/production/typography.md) |
+| Several shots, templates, audio | [Sequences](guides/production/sequences.md) |
+| An error or a failed check | [Debugging](guides/production/debugging.md) |
+| Slow scenes, byte targets | [Performance](references/performance.md) |
 
-For example, one definition produces 350 moving highlights. The positions and phases stay stable when seeking. The shared blur reduces per-shape filtering. Group blur can change how overlapping marks blend, so use it where the combined appearance fits.
+These pages are complete. Read each once, then write the scene. Snippets use plain grey and arbitrary proportions, so take the mechanism and leave the composition. Do not query the engine, read its source, search the project for samples or write probing scripts. Use earlier productions or project libraries only when the user points to them.
 
-```json
-{
-  "width": 960, "height": 540, "fps": 30, "duration": 4, "background": "#79BBD5",
-  "library": {"functions": {"pick": {"args": ["seed","lo","hi"], "body": "random(index+seed,lo,hi)"}}},
-  "nodes": [{"kind":"group","blur":1.4,"children":[
-    {"kind":"ellipse","repeat":350,
-     "vars":{"phase":"=pick(400,0,TAU)","depth":"=pick(800,0,1)"},
-     "x":"=pick(0,-80,width)+12*sin(TAU*progress+phase)",
-     "y":"=lerp(280,530,depth)+2*cos(TAU*progress+phase)",
-     "width":"=pick(1200,12,95)*(0.6+depth)","height":"=0.6+2*depth",
-     "fill":"=hsl(pick(1600,40,65),70,pick(2000,85,100))",
-     "opacity":"=pick(2400,.07,.32)*(.7+.3*cos(2*TAU*progress+phase))"}
-  ]}]
-}
-```
+## Replace repeated work with one rule
 
-For a family of veins, draw one carefully shaped path and vary `deform.y` with `=sourceY*random(index+100,.03,.98)`. Give all copies the same `deform.guide` and source span. This preserves the bend across the entire surface. Specify the main vein and any distinctive edge highlights separately.
+| If you are about to write | Use |
+|---|---|
+| Copies with small differences | `repeat`, `index`, `count`, optional `stagger`, stable `random` seeds |
+| The same calculation twice | Node `vars`, `library.functions`, typed `${name}` slots, component `props` |
+| Similar silhouettes by hand | One parametric `curve` or ribbon with a width profile, or one path with `deform` |
+| Copied positions and rotations | Sibling bounds, path readers, `follow`, `ik2X` and `ik2Y` |
+| Many sample points to find the closest | `distanceToPath` for pixels, `nearestU` for a fraction to pass to `pointX` and `pointY` |
+| Gears, wheels, lids and round things at an angle | [Ready formulas](guides/build-from-maths.md#round-things-on-a-surface-seen-at-an-angle) for squash, hinge and teeth |
+| Points of a solid drawn by eye | Projected corners picked with `nth` in a four-sample closed curve, with `order` from depth |
+| A second object that starts to fall | `release.at` on independent `x` and `y` tracks |
+| A landing scheduled by hand | `on_impact` with `ballistic` or `release`, `bounceTime` for the squash |
+| Keyframes for falls, stacks and pushes | Sibling `body` nodes with fixed paths as walls |
+| Baked frames because motion has memory | `simulate` with named `state` and `step` rules |
+| Foot and rope-end keyframes | A staircase step function and ropes pinned to library functions of time |
+| Limbs, props and faces timed separately | One rig with shared IK targets, bone readers, attachments and pose layers. `morph.also` for combined face shapes |
+| A node per letter, or typed numbers | `split` in a row group, `{=expr:N}` with `nth` for data |
 
-## Preserve quality
+Doubling a count should change one number. Scripts may assemble distinct shots, import timings and serialize sources, but they should not expand behavior the engine can express. If nothing here fits, name the missing capability before working around it.
 
-- Keep hero geometry, gradients, highlights, shadows and secondary motion. Reuse their definitions first. Keep explicit exceptions for landmarks, aligned textures and specific poses. A random replacement cannot guarantee the same pixels.
-- For a handoff, compare the outgoing anchor and velocity with the incoming pose in the same coordinate system. Account for the anchor offset, parent transforms and each node's own clock. Inspect the last active frame and first new frame when a video is requested.
-- For a byte target, use `wc -c < scene.json`. Count the authoring files needed to reproduce the shot, including custom libraries and generators. Distinguish source size, expanded Core JSON, compressed storage and MP4 size. Keep a standalone request self-contained. Preserve the requested frame rate, resolution, duration and visual density.
-- For compiler errors, fix the reported field in the authored node. Check [function names, expression limits and prop scope](references/math.md#reuse-and-timing) before expanding formulas by hand.
-- Validate with `cargo run --quiet --locked -- check scene.json`. Use `cargo run --quiet --locked -- compile scene.json` to diagnose expansion, scoped IDs or impact times. Fewer source bytes can still produce the same drawing cost. Report any visual differences or unverified aspects. Render only requested outputs and use new paths.
+Keep hero shapes, landmarks and timing that carry meaning authored by hand. Rules serve the detail around them.
+
+## Build in stages
+
+Do not solve the whole scene in your head before writing. Long silent planning is the largest part of the wait, and it is lost if the connection drops. Save something early and improve the file.
+
+1. **Rough, straight after reading.** Give every main part one plain rectangle or ellipse, with round numbers for position and size, and put the timing in a few library functions. Use no detail, no derived geometry and no final colors. Being wrong here is fine because the next stage replaces it. Save, run `check` and tell the user the rough version is saved.
+2. **Detail.** Replace two or three parts per edit, starting with what the viewer follows. Think only about the parts in that edit, write them into the file, then move on. Use the first construction that works. Put each part in its own group with an `id` so you can replace it without rewriting the rest.
+3. **Finish.** Add light, shadows, material and texture, then follow the section below.
+
+Use a formula from these pages before deriving your own.
+
+## Finish
+
+The user is waiting. Check the rough version and the finished one, not every edit. These mistakes cause most failures:
+
+- A child reads `vars` from its parent. Repeat them on the child or use a library function.
+- A field has the wrong name or sits on the wrong object. Copy names from [every field](references/fields.md).
+- A constant is given a formula. Anchors, `zoom`, `repeat`, `start`, `duration` and `samples` never animate, and noise `seed` is a whole number.
+- A placeholder such as `${name}` has no value.
+- A number starts with a dot. JSON needs `0.8`, while `.8` works only inside a formula.
+- A path or curve with a gradient, rotation or scale has no `width` and `height`. This one passes and looks wrong.
+
+Run `check` on the finished file, fix everything it can tell you and stop when it passes. Valid does not mean it looks right.
+
+Produce only what was requested, at new paths. For a requested video choose three or four telling moments, such as the opening, the main contact, a cut and the end. Render each with `cargo run --release --quiet --locked -- frame scene.json 45 still.png`, where 45 is the frame number counted from 0, and look at them together. Ask of each frame:
+
+- Does it match the look you announced, viewpoint included, or has it slid back to the expected picture?
+- Would someone who has not read the brief name each thing correctly, or name its lookalike?
+- Is any large area empty without a purpose? Reframe it instead of adding props.
+- Is every part the right size beside its neighbors, and does anything float that should be attached or driven?
+- Does everything that rests or lands have a contact shadow?
+- Is every outline complete and separate from what lies behind it, and does each material look like itself?
+
+Fix everything in one pass, look once more and render the video. Each output needs a new file name. Without a requested picture or video, say that nobody has seen the result yet.
