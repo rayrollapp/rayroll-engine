@@ -4,12 +4,9 @@ use std::{fs, path::Path};
 use velora::{Renderer, Scene, director::compile};
 
 fn scene(nodes: Value) -> Scene {
-    compile(
-        json!({"width":64,"height":64,"duration":1,"fps":10,"nodes":nodes}),
-        Path::new("."),
-    )
-    .unwrap()
-    .scene
+    compile(json!({"width":64,"height":64,"duration":1,"fps":10,"nodes":nodes}), Path::new("."))
+        .unwrap()
+        .scene
 }
 fn pixel(f: &[u8], x: usize, y: usize) -> [u8; 3] {
     let i = (64 * y + x) * 4;
@@ -138,10 +135,7 @@ fn metal_drains_short_and_long_queues_in_order() {
             scene(json!([{"kind":"rectangle","fill":"=hsl((round(time*10)%3)*120,100,50)"}]));
         s.duration = f64::from(count) / 10.;
         let file = tmp.0.join(format!("{count}.mp4"));
-        assert_eq!(
-            velora::render_mp4_backend(&s, &tmp.0, &file).unwrap(),
-            "metal-videotoolbox"
-        );
+        assert_eq!(velora::render_mp4_backend(&s, &tmp.0, &file).unwrap(), "metal-videotoolbox");
         let raw = common::ffmpeg()
             .args(["-v", "error", "-i"])
             .arg(&file)

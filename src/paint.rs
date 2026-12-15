@@ -8,40 +8,30 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use skia_safe::{self as sk, Rect, Shader, TileMode};
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Cap {
-    #[default]
-    Butt,
-    Round,
-    Square,
-}
-#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Join {
-    #[default]
-    Miter,
-    Round,
-    Bevel,
-}
-impl Cap {
-    pub(crate) fn skia(self) -> sk::paint::Cap {
-        match self {
-            Self::Butt => sk::paint::Cap::Butt,
-            Self::Round => sk::paint::Cap::Round,
-            Self::Square => sk::paint::Cap::Square,
+// A snake_case scene enum and its Skia counterpart. The first variant is the default.
+macro_rules! skia_enum {
+    ($(#[$m:meta])* $name:ident => $target:ty { $first:ident => $f:ident, $($v:ident => $t:ident),* $(,)? }) => {
+        $(#[$m])*
+        #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize, JsonSchema)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name {
+            #[default]
+            $first,
+            $($v),*
         }
-    }
-}
-impl Join {
-    pub(crate) fn skia(self) -> sk::paint::Join {
-        match self {
-            Self::Miter => sk::paint::Join::Miter,
-            Self::Round => sk::paint::Join::Round,
-            Self::Bevel => sk::paint::Join::Bevel,
+        impl $name {
+            pub(crate) fn skia(self) -> $target {
+                match self {
+                    Self::$first => <$target>::$f,
+                    $(Self::$v => <$target>::$t),*
+                }
+            }
         }
-    }
+    };
 }
+pub(crate) use skia_enum;
+skia_enum!(Cap => sk::paint::Cap { Butt => Butt, Round => Round, Square => Square });
+skia_enum!(Join => sk::paint::Join { Miter => Miter, Round => Round, Bevel => Bevel });
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -63,8 +53,7 @@ impl Gradient {
     pub(crate) fn validate(&self, t: Sample) -> Result<()> {
         self.from.validate(t).context("gradient.from")?;
         self.to.validate(t).context("gradient.to")?;
-        self.angle
-            .validate(t.duration, "gradient angle", crate::scene::UNBOUNDED)?;
+        self.angle.validate(t.duration, "gradient angle", crate::scene::UNBOUNDED)?;
         if let Some(r) = &self.radial {
             ensure!(
                 r.center.iter().all(|x| x.abs() <= MAX_COORDINATE)
@@ -164,9 +153,7 @@ impl Displacement {
         t: Sample,
         field: &sk::ImageFilter,
     ) -> Result<Option<sk::ImageFilter>> {
-        let scale = self
-            .scale
-            .checked(t, "displacement.scale", &crate::scene::SIGNED)?;
+        let scale = self.scale.checked(t, "displacement.scale", &crate::scene::SIGNED)?;
         if scale == 0. {
             return Ok(None);
         }

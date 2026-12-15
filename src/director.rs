@@ -24,6 +24,8 @@ type Object = Map<String, Value>;
 pub struct Library {
     pub assets: Catalog,
     pub motions: BTreeMap<String, Preset>,
+    /// Named SVG pose clips. Bone names map to [dx, dy, rotation] tracks.
+    pub poses: BTreeMap<String, BTreeMap<String, [Value; 3]>>,
     pub transitions: BTreeMap<String, Transition>,
     pub tokens: Params,
     /// Named arithmetic functions, e.g. {"wave":{"args":["x","a"],"body":"a*sin(x)"}}.
@@ -155,17 +157,15 @@ impl Compiled {
 
 // One pass only: strings supplied as parameters are data, never new expressions.
 fn substitute(value: &mut Value, params: &Params) -> Result<()> {
-    walk(value, "", &|_, value| {
-        if let Value::String(s) = value
-            && s.contains("${")
-        {
+    match value {
+        Value::Array(a) => a.iter_mut().try_for_each(|v| substitute(v, params)),
+        Value::Object(o) => o.values_mut().try_for_each(|v| substitute(v, params)),
+        Value::String(s) if s.contains("${") => {
             let mut rest = s.as_str();
             let mut result = String::new();
             while let Some((prefix, tail)) = rest.split_once("${") {
                 let (key, after) = tail.split_once('}').context("unclosed parameter")?;
-                let v = params
-                    .get(key)
-                    .with_context(|| format!("unknown parameter {key:?}"))?;
+                let v = params.get(key).with_context(|| format!("unknown parameter {key:?}"))?;
                 if prefix.is_empty() && rest.len() == s.len() && after.is_empty() {
                     *value = v.clone();
                     return Ok(());
@@ -180,20 +180,8 @@ fn substitute(value: &mut Value, params: &Params) -> Result<()> {
             }
             result.push_str(rest);
             *s = result;
+            Ok(())
         }
-        Ok(())
-    })
-}
-
-pub(crate) fn walk(
-    v: &mut Value,
-    key: &str,
-    f: &dyn Fn(&str, &mut Value) -> Result<()>,
-) -> Result<()> {
-    match v {
-        Value::String(_) => f(key, v),
-        Value::Array(a) => a.iter_mut().try_for_each(|v| walk(v, key, f)),
-        Value::Object(o) => o.iter_mut().try_for_each(|(k, v)| walk(v, k, f)),
         _ => Ok(()),
     }
 }
@@ -241,11 +229,8 @@ impl<'a> Expansion<'a> {
         }
     }
 
-    fn component(&mut self, name: &str, object: &mut Object) -> Result<()> {
-        ensure!(
-            !self.stack.iter().any(|item| item == name),
-            "recursive component {name:?}"
-        );
+    fn component(&mut self, name: &str, object: &mut Object, instance: [u32; 2]) -> Result<()> {
+        ensure!(!self.stack.iter().any(|item| item == name), "recursive component {name:?}");
         ensure!(
             !object.contains_key("kind") && !object.contains_key("children"),
             "use supplies a group's kind and children"
@@ -265,10 +250,10 @@ impl<'a> Expansion<'a> {
         };
         let mut params = self.lib.tokens.clone();
         params.extend(component.props.clone());
-        if let Some(props) = take::<Params>(object, "props").context("invalid props")? {
-            params.extend(props);
-        }
         let mut children = Value::Array(component.nodes.clone());
+        let props = take::<Object>(object, "props").context("invalid props")?.unwrap_or_default();
+        self.lib.locals(object, Some((&mut children, &props, instance)))?;
+        params.extend(props);
         substitute(&mut children, &params)?;
         object.insert("kind".into(), json!("group"));
         object.insert("children".into(), children);
@@ -281,38 +266,59 @@ impl<'a> Expansion<'a> {
         nodes: &mut Vec<Value>,
         list: &str,
         scope: &str,
-        depth: usize,
+        parent: [u32; 2],
     ) -> Result<()> {
-        ensure!(depth <= 32, "composition nesting exceeds 32 levels");
+        ensure!(self.path.len() <= 32, "composition nesting exceeds 32 levels");
         let mut expanded = Vec::new();
         for (i, mut item) in std::mem::take(nodes).into_iter().enumerate() {
-            self.path.push(if list == "mask" {
-                list.into()
-            } else {
-                format!("{list}[{i}]")
-            });
+            self.path.push(if list == "mask" { list.into() } else { format!("{list}[{i}]") });
             let node = item.as_object_mut().context("expected a node object")?;
             let repeat =
                 take::<u32>(node, "repeat").context("repeat must be a positive integer")?;
+            let pieces =
+                take::<String>(node, "split")?.map(|mode| split(node, &mode)).transpose()?;
+            ensure!(repeat.is_none() || pieces.is_none(), "split cannot combine with repeat");
+            let repeat = repeat.or(pieces.as_ref().map(|p| p.len() as u32));
             let count = repeat.unwrap_or(1);
             ensure!(count > 0, "repeat must be at least 1");
-            ensure!(
-                count as usize <= self.remaining,
-                "expanded node limit of 20000 exceeded"
-            );
+            ensure!(count as usize <= self.remaining, "expanded node limit of 20000 exceeded");
             self.remaining -= count as usize;
             let component = take::<String>(node, "use")?;
             let stagger = take::<f64>(node, "stagger")?;
-            if let Some(name) = &component {
-                self.component(name, node)
-                    .with_context(|| format!("component {name}"))?;
-                self.stack.push(name.clone());
+            if component.is_none() {
+                // Import only referenced clips, before resolving the receiving node's vars.
+                if let Some(poses) = node
+                    .get_mut("rig")
+                    .and_then(|r| r.get_mut("poses"))
+                    .and_then(Value::as_object_mut)
+                    && let Some(layers) = poses.get("layers").and_then(Value::as_array)
+                {
+                    let imports: Vec<_> = layers
+                        .iter()
+                        .filter_map(|layer| {
+                            let key = layer["clip"].as_str()?;
+                            self.lib.poses.get_key_value(key)
+                        })
+                        .collect();
+                    for (key, clip) in imports {
+                        let clips = poses
+                            .entry("clips")
+                            .or_insert_with(|| json!({}))
+                            .as_object_mut()
+                            .context("expected pose clips object")?;
+                        if !clips.contains_key(key) {
+                            clips.insert(key.clone(), serde_json::to_value(clip)?);
+                        }
+                    }
+                }
+                self.lib.locals(node, None)?;
             }
-            let group = node.get("kind").and_then(Value::as_str) == Some("group");
-            ensure!(
-                repeat.is_some() || stagger.is_none() || group && node.contains_key("children"),
-                "stagger requires a group with children"
-            );
+            if stagger.is_some() && repeat.is_none() && component.is_none() {
+                ensure!(
+                    node.get("kind").is_some_and(|k| k == "group") && node.contains_key("children"),
+                    "stagger requires a group with children"
+                );
+            }
             assets::resolve(node, &self.lib.assets, self.base, false)?;
             if let Some(name) = node.remove("motion") {
                 let key = name.as_str().context("motion must be a name")?;
@@ -323,7 +329,6 @@ impl<'a> Expansion<'a> {
                     *spec = serde_json::to_value(transition(spec.take(), self.lib)?)?;
                 }
             }
-            self.lib.locals(node)?;
             // Each repeated follower references the guide in its enclosing scope.
             for (field, key) in [("follow", "target"), ("curve", "guide")] {
                 if let Some(Value::String(target)) =
@@ -337,24 +342,30 @@ impl<'a> Expansion<'a> {
             let serial = self.serial;
             self.serial += 1;
             for j in 0..count {
-                let mut copy = if j + 1 == count {
-                    item.take()
-                } else {
-                    item.clone()
-                };
+                let mut copy = if j + 1 == count { item.take() } else { item.clone() };
                 let node = copy.as_object_mut().unwrap();
+                if let Some(pieces) = &pieces {
+                    node.insert("text".into(), json!(pieces[j as usize]));
+                }
+                let instance = if let Some(n) = repeat {
+                    ensure!(
+                        node.insert("instance".into(), json!([j, n])).is_none(),
+                        "repeat already assigns instance"
+                    );
+                    [j, n]
+                } else {
+                    parent
+                };
+                if let Some(name) = &component {
+                    self.component(name, node, instance)
+                        .with_context(|| format!("component {name}"))?;
+                    self.stack.push(name.clone());
+                }
                 let local = if repeat.is_some() || component.is_some() {
                     format!("{scope}{serial}:{j}.")
                 } else {
                     scope.to_owned()
                 };
-                if repeat.is_some() {
-                    ensure!(
-                        !node.contains_key("instance"),
-                        "repeat already assigns instance"
-                    );
-                    node.insert("instance".into(), json!([j, count]));
-                }
                 if let Some(Value::String(id)) = node.get_mut("id") {
                     not_blank(id, "id")?;
                     id.insert_str(0, &local);
@@ -364,23 +375,20 @@ impl<'a> Expansion<'a> {
                 }
                 if let Some(children) = node.get_mut("children") {
                     let children = children.as_array_mut().context("expected children array")?;
-                    self.expand(children, "children", &local, depth + 1)?;
+                    self.expand(children, "children", &local, instance)?;
                     if repeat.is_none() {
                         motion::stagger(children, stagger.unwrap_or(0.))?;
                     }
                 }
                 if let Some(mask) = node.get_mut("mask").filter(|v| !v.is_null()) {
                     let mut masks = vec![mask.take()];
-                    self.expand(&mut masks, "mask", &local, depth + 1)?;
+                    self.expand(&mut masks, "mask", &local, instance)?;
                     ensure!(masks.len() == 1, "mask: wrap repeated masks in a group");
                     *mask = masks.pop().unwrap();
                 }
-                expanded.push(copy);
-            }
-            if component.is_some() {
-                self.stack.pop();
-            }
-            for copy in &mut expanded[first..] {
+                if component.is_some() {
+                    self.stack.pop();
+                }
                 if let Some(spec) = copy.get_mut("on_impact") {
                     ensure!(list != "mask", "mask root cannot emit an impact");
                     let event = spec.as_object_mut().context("invalid on_impact")?;
@@ -389,10 +397,11 @@ impl<'a> Expansion<'a> {
                     let valid = |k: &String| matches!(k.as_str(), "boundary_y" | "point");
                     ensure!(event.keys().all(valid), "unknown on_impact field");
                     let mut action = vec![json!({"use":name,"props":props})];
-                    self.expand(&mut action, "on_impact", scope, depth + 1)?;
+                    self.expand(&mut action, "on_impact", scope, instance)?;
                     event.insert("action".into(), action.remove(0));
                     self.impacts = true;
                 }
+                expanded.push(copy);
             }
             if let Some(interval) = stagger.filter(|_| repeat.is_some()) {
                 motion::stagger(&mut expanded[first..], interval)?;
@@ -402,6 +411,25 @@ impl<'a> Expansion<'a> {
         *nodes = expanded;
         Ok(())
     }
+}
+
+// One text node per letter or word. A plain space would measure as zero width in a row.
+fn split(node: &Object, mode: &str) -> Result<Vec<String>> {
+    let text = node
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|_| node.get("kind").is_some_and(|k| k == "text"))
+        .context("split requires a text node")?;
+    ensure!(!text.contains("{="), "split cannot divide placeholders in {text:?}");
+    let pieces: Vec<String> = match mode {
+        "letters" => {
+            text.chars().map(|c| if c.is_whitespace() { '\u{a0}' } else { c }.into()).collect()
+        }
+        "words" => text.split_whitespace().map(str::to_owned).collect(),
+        _ => anyhow::bail!("split must be \"letters\" or \"words\", not {mode:?}"),
+    };
+    ensure!(!pieces.is_empty(), "split needs visible text, found {text:?}");
+    Ok(pieces)
 }
 
 fn canvas(root: &Value) -> (u32, u32) {
@@ -451,12 +479,13 @@ fn schedule(nodes: &mut Vec<Value>, parent: Sample, free: bool) -> Result<()> {
 fn impact(item: &Value, mut event: Value, t: Sample, end: f64) -> Result<Option<Value>> {
     use crate::scene::{Effect, Value as Track};
     let n = Node::deserialize(item)?;
-    let b = n.ballistic.context("on_impact requires ballistic motion")?;
-    let slides = n
-        .enter
-        .iter()
-        .chain(&n.exit)
-        .any(|tr| !matches!(tr.kind, Effect::Fade | Effect::Wipe));
+    let (delay, b) = if let Some(r) = &n.release {
+        (r.at, r.flight(&n, t)?)
+    } else {
+        (0., *n.ballistic.context("on_impact requires ballistic motion or release")?)
+    };
+    let slides =
+        n.enter.iter().chain(&n.exit).any(|tr| !matches!(tr.kind, Effect::Fade | Effect::Wipe));
     ensure!(
         n.follow.is_none() && n.motion_path.is_none() && !slides,
         "impact cannot also follow a route or slide"
@@ -464,11 +493,21 @@ fn impact(item: &Value, mut event: Value, t: Sample, end: f64) -> Result<Option<
     let fixed = |v: &Track| crate::physics::Ballistic::fixed(v, t);
     let boundary = fixed(&Track::deserialize(&event["boundary_y"]).context("invalid boundary_y")?)?;
     let [dx, dy] = take::<[Track; 2]>(event.as_object_mut().unwrap(), "point")?.unwrap_or_default();
-    let (x, y) = (fixed(&n.x)? + fixed(&dx)?, fixed(&n.y)? + fixed(&dy)?);
+    let origin = |v: &Track| {
+        if delay == 0. {
+            fixed(v)
+        } else {
+            Ok(f64::from(v.checked(t.at(delay), "release", &crate::scene::SIGNED)?))
+        }
+    };
+    let (x, y) = (origin(&n.x)? + fixed(&dx)?, origin(&n.y)? + fixed(&dy)?);
     let Some((time, travel)) = b.impact(t, boundary - y)? else {
         return Ok(None);
     };
-    let start = n.start + time;
+    if delay + time > t.duration {
+        return Ok(None);
+    }
+    let start = n.start + delay + time;
     if start >= end {
         return Ok(None);
     }
@@ -491,10 +530,7 @@ fn audio(
         let obj = track.as_object_mut().context("expected an audio object")?;
         assets::resolve(obj, &lib.assets, base, true)?;
         let start = number(obj.get("start"), 0., "audio start")?;
-        ensure!(
-            (0.0..duration).contains(&start),
-            "audio starts outside its shot"
-        );
+        ensure!((0.0..duration).contains(&start), "audio starts outside its shot");
         let span = number(
             obj.get("duration").filter(|v| !v.is_null()),
             duration - start,
@@ -548,8 +584,7 @@ fn load_library(source: Option<Source>, base: &Path) -> Result<Library> {
         None => return Ok(Library::default()),
     };
     for (name, f) in &lib.functions {
-        f.validate(name, &lib)
-            .with_context(|| format!("function {name}"))?;
+        f.validate(name, &lib).with_context(|| format!("function {name}"))?;
     }
     assets::prepare(&mut lib.assets, dir)?;
     Ok(lib)
@@ -563,10 +598,7 @@ fn read_local<T: serde::de::DeserializeOwned>(base: &Path, name: &str) -> Result
     if file.extension().is_none() {
         file.set_extension("json");
     }
-    ensure!(
-        file.extension().is_some_and(|e| e == "json"),
-        "expected a JSON file"
-    );
+    ensure!(file.extension().is_some_and(|e| e == "json"), "expected a JSON file");
     let path = file.canonicalize()?;
     ensure!(
         path.starts_with(base.join(".").canonicalize()?) && path.is_file(),
@@ -591,27 +623,25 @@ impl Plan {
         let entry: Entry = serde_json::from_slice(&self.bodies[i])?;
         let shot = entry.expand(&self.lib)?;
         // The cache key, validation and drawing must all see the same components.
-        let mut files = self
-            .files
-            .lock()
-            .map_err(|_| anyhow::anyhow!("component cache poisoned"))?;
+        let mut files =
+            self.files.lock().map_err(|_| anyhow::anyhow!("component cache poisoned"))?;
         Expansion::new(base, &self.lib, &mut files).children(i, shot, self.canvas)
     }
 }
 impl Expansion<'_> {
     fn children(mut self, i: usize, shot: Shot, canvas: (u32, u32)) -> Result<Value> {
         let mut nodes = shot.nodes;
-        self.expand(&mut nodes, "nodes", &format!("{i}."), 0)
+        self.expand(&mut nodes, "nodes", &format!("{i}."), [0, 1])
             .with_context(|| format!("sequence[{i}].{}", self.path.join(".")))?;
         motion::stagger(&mut nodes, shot.stagger)?;
         if let Some(camera) = shot.camera {
             nodes = vec![json!({"kind":"group","camera":camera,"children":nodes})];
         }
-        if let Some(color) = shot.background {
+        if let Some(mut color) = shot.background {
+            self.lib.background(&mut color)?;
             nodes.insert(0, json!({"kind":"rectangle","fill":color}));
         }
         let mut result = Value::Array(nodes);
-        self.lib.inline(&mut result)?;
         if self.impacts {
             let mut t = Sample::new(0.);
             t.canvas = canvas;
@@ -642,16 +672,16 @@ impl Project {
         assets::prepare(&mut catalog, base)?;
         lib.assets.extend(catalog);
         for (name, preset) in &lib.motions {
-            preset
-                .validate()
-                .with_context(|| format!("motion {name}"))?;
+            preset.validate().with_context(|| format!("motion {name}"))?;
         }
         lib.tokens.extend(self.params);
         let mut root = json!({"width":self.width,"height":self.height,"fps":self.fps,
             "focal_distance":self.focal_distance,"background":self.background});
         root.as_object_mut().unwrap().retain(|_, v| !v.is_null());
         substitute(&mut root, &lib.tokens)?;
-        lib.inline(&mut root)?;
+        if let Some(v) = root.get_mut("background") {
+            lib.background(v)?;
+        }
         let canvas = canvas(&root);
         let mut files = BTreeMap::new();
         let mut groups = Vec::new();
@@ -663,11 +693,8 @@ impl Project {
         let mut previous = 0.;
         let mut chapters = BTreeMap::new();
         let prepare = |mut entry: Entry| -> Result<_> {
-            let body: Arc<[u8]> = if defer && !timing {
-                serde_json::to_vec(&entry)?.into()
-            } else {
-                Arc::default()
-            };
+            let body: Arc<[u8]> =
+                if defer && !timing { serde_json::to_vec(&entry)?.into() } else { Arc::default() };
             if defer {
                 entry.nodes = Some(vec![]);
             }
@@ -698,18 +725,15 @@ impl Project {
                     bodies.push(body);
                 }
                 let name = entry.template.clone();
-                let mut shot = entry
-                    .expand(&lib)
-                    .with_context(|| format!("sequence[{i}]"))?;
+                let mut shot = entry.expand(&lib).with_context(|| format!("sequence[{i}]"))?;
                 let mut group = json!({"kind":"group","duration":shot.duration});
                 let mut overlap = 0.;
                 if let Some(spec) = shot.transition.take() {
                     let tr = transition(spec, &lib)?;
                     ensure!(i > 0, "first shot cannot overlap a previous shot");
-                    tr.validate(Some(f64::min(previous, shot.duration)))
-                        .with_context(|| {
-                            format!("sequence[{i}] transition exceeds available overlap")
-                        })?;
+                    tr.validate(Some(f64::min(previous, shot.duration))).with_context(|| {
+                        format!("sequence[{i}] transition exceeds available overlap")
+                    })?;
                     overlap = tr.duration;
                     group["enter"] = serde_json::to_value(tr)?;
                 }
@@ -747,6 +771,7 @@ impl Project {
             substitute(track, &lib.tokens)?;
         }
         audio(&mut tracks[..global_tracks], &lib, base, 0., end)?;
+        root["compiled"] = json!(true);
         root["duration"] = json!(end);
         root["nodes"] = Value::Array(groups);
         root["audio"] = Value::Array(tracks);
@@ -754,12 +779,7 @@ impl Project {
             return finish(root, timeline, lib.assets, base);
         }
         let mut compiled = finish(root, timeline, Catalog::new(), base)?;
-        compiled.scene.plan = Some(Plan {
-            lib,
-            canvas,
-            bodies,
-            files: Mutex::default(),
-        });
+        compiled.scene.plan = Some(Plan { lib, canvas, bodies, files: Mutex::default() });
         Ok(compiled)
     }
 }
@@ -767,23 +787,21 @@ impl Project {
 fn finish(json: Value, timeline: Vec<Value>, assets: Catalog, base: &Path) -> Result<Compiled> {
     let scene: Scene = Scene::deserialize(&json).context("parse compiled scene")?;
     scene.validate(base)?;
-    Ok(Compiled {
-        scene,
-        json,
-        timeline,
-        assets,
-    })
+    Ok(Compiled { scene, json, timeline, assets })
 }
 
 /// Accept both authoring projects and existing Core scene documents.
 pub fn compile(mut document: Value, base: &Path) -> Result<Compiled> {
     if document.get("sequence").is_some() {
-        serde_json::from_value::<Project>(document)
-            .context("parse project")?
-            .compile(base)
+        serde_json::from_value::<Project>(document).context("parse project")?.compile(base)
     } else {
-        // Keep ordinary compiled documents unchanged, including relative sources.
-        if !needs_expansion(&document) {
+        // Keep ordinary and compiled documents unchanged, including relative sources.
+        // A compiled file keeps Core fields such as simulate. Stale authoring keys
+        // still fail, because Core rejects unknown fields.
+        if document["compiled"] == true || !needs_expansion(&document) {
+            if document["compiled"] != true {
+                crate::expression::check_source(&mut document)?;
+            }
             return finish(document, Vec::new(), Catalog::new(), base);
         }
         let root = document.as_object_mut().context("expected scene object")?;
@@ -800,7 +818,7 @@ pub fn compile(mut document: Value, base: &Path) -> Result<Compiled> {
             let mut files = BTreeMap::new();
             let mut expansion = Expansion::new(base, &lib, &mut files);
             expansion
-                .expand(nodes, "nodes", "", 0)
+                .expand(nodes, "nodes", "", [0, 1])
                 .with_context(|| expansion.path.join("."))?;
             motion::stagger(nodes, 0.)?;
             impacts = expansion.impacts;
@@ -812,13 +830,16 @@ pub fn compile(mut document: Value, base: &Path) -> Result<Compiled> {
                 }
             }
         }
-        lib.inline(&mut document)?;
+        if let Some(v) = document.get_mut("background") {
+            lib.background(v)?;
+        }
         if impacts {
             let mut t = Sample::new(0.);
             t.canvas = canvas(&document);
             t.duration = document["duration"].as_f64().context("missing duration")?;
             schedule(document["nodes"].as_array_mut().unwrap(), t, true)?;
         }
+        document["compiled"] = json!(true);
         finish(document, Vec::new(), lib.assets, base)
     }
 }
@@ -828,7 +849,16 @@ fn needs_expansion(v: &Value) -> bool {
         Value::Object(o) => o.iter().any(|(k, v)| {
             matches!(
                 k.as_str(),
-                "repeat" | "use" | "library" | "params" | "stagger" | "motion" | "asset" | "vars"
+                "repeat"
+                    | "split"
+                    | "use"
+                    | "library"
+                    | "params"
+                    | "stagger"
+                    | "motion"
+                    | "asset"
+                    | "vars"
+                    | "simulate"
             ) || k == "on_impact"
                 || needs_expansion(v)
         }),
@@ -844,12 +874,8 @@ pub fn scene_schema() -> Result<Value> {
     for field in ["params", "library"] {
         schema["properties"][field] = project["properties"][field].take();
     }
-    let defs = schema["$defs"]
-        .as_object_mut()
-        .context("scene definitions")?;
-    let extra = project["$defs"]
-        .as_object_mut()
-        .context("project definitions")?;
+    let defs = schema["$defs"].as_object_mut().context("scene definitions")?;
+    let extra = project["$defs"].as_object_mut().context("project definitions")?;
     for (name, def) in extra {
         if !matches!(name.as_str(), "Entry" | "Part") {
             defs.entry(name.clone()).or_insert_with(|| def.take());
@@ -867,12 +893,12 @@ pub fn scene_schema() -> Result<Value> {
             rule["then"] = json!({"oneOf":[{"required":["src"],"properties":{"src":{"type":"string","minLength":1}}},{"required":["asset"]}]});
         }
     }
-    node["dependentSchemas"] = json!({"on_impact":{"required":["ballistic"],"properties":{"ballistic":{"type":"object"}}}});
+    node["dependentSchemas"] = json!({"on_impact":{"oneOf":[{"required":["ballistic"],"properties":{"ballistic":{"type":"object"}}},{"required":["release"],"properties":{"release":{"type":"object"}}}]}});
     let fields = &mut node["properties"];
     let fixed =
         json!({"anyOf":[{"type":"number"},{"type":"string","pattern":"^=","maxLength":1024}]});
     fields["on_impact"] = json!({
-        "description":"In free layout, start a component at the first downward ballistic contact with boundary_y. Track the constant x,y plus an optional pixel offset point in parent content coordinates. The response uses the contact as its origin and its own local clock.",
+        "description":"In free layout, start a component at the first downward ballistic contact with boundary_y. Track fixed x/y or the release position plus an optional pixel offset point in parent content coordinates. The response uses the contact as its origin and its own local clock.",
         "type":"object","required":["boundary_y","use"],"additionalProperties":false,
         "properties":{
             "boundary_y":fixed, "point":{"type":"array","minItems":2,"maxItems":2,"items":fixed},
@@ -880,7 +906,8 @@ pub fn scene_schema() -> Result<Value> {
         }
     });
     fields["repeat"] = json!({"type":"integer","minimum":1,"maximum":20000,"description":"Create siblings with zero-based index and total count."});
-    fields["stagger"] = json!({"type":"number","minimum":0,"description":"Seconds between repeats or group children."});
+    fields["split"] = json!({"enum":["letters","words"],"description":"Text node only. Expand into one text node per letter or word with index and count, like repeat. Place it in a row group. Letters turn whitespace into no-break spaces. Words drop whitespace, so use the row gap. Use words for joined scripts and combining marks."});
+    fields["stagger"] = json!({"type":"number","minimum":0,"description":"Seconds between repeats, split pieces or group children."});
     fields["props"] = json!({"type":"object"});
     fields["vars"] = json!({
         "description":"Node-local numbers or =expressions. Refer to a variable by name in this node's expressions. Children and masks have separate scopes.",

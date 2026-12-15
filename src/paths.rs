@@ -40,6 +40,9 @@ pub struct Morph {
     pub to: String,
     /// 0 is the original path and 1 is the destination.
     pub progress: Value,
+    /// Further targets. Each adds its own weighted offset from the original path.
+    #[serde(default)]
+    pub also: Vec<Morph>,
 }
 
 pub(crate) fn validate(
@@ -53,6 +56,10 @@ pub(crate) fn validate(
     }
     if let Some(m) = morph {
         not_blank(&m.to, "morph.to")?;
+        for extra in &m.also {
+            not_blank(&extra.to, "morph.also.to")?;
+            ensure!(extra.also.is_empty(), "morph.also cannot nest");
+        }
     }
     for (_, name, _, value) in tracks("", motion, morph, reveal) {
         value.validate(duration, name, &(0.0..=1.0))?;
@@ -74,6 +81,12 @@ pub(crate) fn tracks<'a>(
     ]
     .into_iter()
     .filter_map(move |(name, value)| Some((target, name, UNBOUNDED, value?)))
+    .chain(
+        morph
+            .iter()
+            .flat_map(|m| &m.also)
+            .map(move |m| (target, "morph.progress", UNBOUNDED, &m.progress)),
+    )
 }
 
 pub(crate) fn parse(data: &str) -> Result<Path> {
@@ -88,9 +101,7 @@ pub(crate) fn parse(data: &str) -> Result<Path> {
 pub(crate) fn check_bounds(path: &Path) -> Result<()> {
     let b = path.bounds();
     ensure!(
-        [b.left, b.top, b.right, b.bottom]
-            .iter()
-            .all(|v| v.abs() <= MAX_COORDINATE),
+        [b.left, b.top, b.right, b.bottom].iter().all(|v| v.abs() <= MAX_COORDINATE),
         "path exceeds supported coordinate range"
     );
     Ok(())
@@ -128,13 +139,7 @@ fn linearize(path: &Path) -> Option<Path> {
         }
     }
     let fill = path.fill_type();
-    Some(Path::raw(
-        &points,
-        &verbs,
-        &weights,
-        fill,
-        path.is_volatile(),
-    ))
+    Some(Path::raw(&points, &verbs, &weights, fill, path.is_volatile()))
 }
 impl Measured {
     pub fn measure(path: &Path, resolution: f32) -> Result<Self> {
@@ -176,11 +181,7 @@ impl Measured {
                 offset = contour.0;
             }
         }
-        Ok(Self {
-            contours,
-            dots,
-            length,
-        })
+        Ok(Self { contours, dots, length })
     }
 
     fn prefix(&self, fraction: f32) -> Result<Path> {
@@ -217,31 +218,66 @@ impl Route {
     pub fn prepare(track: Option<&MotionPath>, resolution: f32) -> Result<Option<Self>> {
         let Some(track) = track else { return Ok(None) };
         let measured = Measured::measure(&parse(&track.path)?, resolution)?;
-        ensure!(
-            measured.length > 0.,
-            "motion path must have positive length"
-        );
-        Ok(Some(Self {
-            track: track.clone(),
-            measured,
-        }))
+        ensure!(measured.length > 0., "motion path must have positive length");
+        Ok(Some(Self { track: track.clone(), measured }))
     }
     pub fn sample(&self, t: Sample) -> Result<(Point, f32)> {
-        self.measured
-            .at(self.track.progress.unit_sample(t)?, self.track.orient)
+        self.measured.at(self.track.progress.unit_sample(t)?.into(), self.track.orient)
     }
 }
 impl Measured {
     pub fn is_empty(&self) -> bool {
         self.length == 0.
     }
-    pub fn at(&self, progress: f32, orient: bool) -> Result<(Point, f32)> {
+    pub fn at(&self, progress: f64, orient: bool) -> Result<(Point, f32)> {
         let (point, tangent) = self.position(progress)?;
         let angle = || tangent.y.atan2(tangent.x).to_degrees();
         Ok((point, if orient { angle() } else { 0. }))
     }
-    pub fn position(&self, progress: f32) -> Result<(Point, Point)> {
-        let distance = f64::from(progress) * self.length;
+    // Project onto each measured line and bounded subdivisions of curved verbs.
+    // Never bridge contours. At a gap the exact boundary belongs to the earlier contour.
+    pub fn nearest(&self, q: Point) -> Result<(f64, f64)> {
+        ensure!(q.is_finite(), "invalid query point");
+        let mut best = (0., f64::INFINITY);
+        let mut base = 0.;
+        for &(end, ref c) in &self.contours {
+            let sample = |d| c.pos_tan(d).context("cannot sample path").map(|v| v.0);
+            let mut a = sample(0.)?;
+            let mut start = 0.;
+            for verb in c.verbs() {
+                let span = verb.distance() - start;
+                let steps = if verb.verb() == PathVerb::Line {
+                    1
+                } else {
+                    (span * 2.).ceil().clamp(16., 4096.) as usize
+                };
+                for i in 1..=steps {
+                    let b = sample(start + span * (i as f32 / steps as f32))?;
+                    let v = b - a;
+                    let u = ((q - a).dot(v) / v.dot(v)).clamp(0., 1.).max(0.);
+                    let d = (q - (a + v * u)).length() as f64;
+                    if d < best.1 {
+                        let local = start + span * ((i - 1) as f32 + u) / steps as f32;
+                        // Stay on this contour when rounding lands on a gap.
+                        let mut f = (base + f64::from(local)) / self.length;
+                        while base > 0. && f * self.length <= base {
+                            f = f.next_up();
+                        }
+                        while f * self.length > end {
+                            f = f.next_down();
+                        }
+                        best = (f, d);
+                    }
+                    a = b;
+                }
+                start = verb.distance();
+            }
+            base = end;
+        }
+        Ok(best)
+    }
+    pub fn position(&self, progress: f64) -> Result<(Point, Point)> {
+        let distance = progress * self.length;
         // Preserve the previous contour at exact internal boundaries, but always
         // sample the final endpoint even if the last span was lost to rounding.
         let (contour, local) = if progress >= 1. {
@@ -258,25 +294,16 @@ impl Measured {
         if tangent.is_zero() {
             // A stationary Bézier point can still have a direction. Skia pins
             // both sides to this contour, including at its endpoints.
-            let step = (contour.length() / 1024.)
-                .min(0.25)
-                .max(local * f32::EPSILON);
+            let step = (contour.length() / 1024.).min(0.25).max(local * f32::EPSILON);
             let (a, incoming) = sample(local - step)?;
             let (b, outgoing) = sample(local + step)?;
             tangent = b - a;
             // Quantization or a cusp can collapse the secant.
             if !tangent.normalize() {
-                tangent = if outgoing.is_zero() {
-                    incoming
-                } else {
-                    outgoing
-                };
+                tangent = if outgoing.is_zero() { incoming } else { outgoing };
             }
         }
-        ensure!(
-            point.is_finite() && tangent.is_finite(),
-            "invalid path position"
-        );
+        ensure!(point.is_finite() && tangent.is_finite(), "invalid path position");
         Ok((point, tangent))
     }
 }
@@ -286,7 +313,7 @@ pub(crate) struct Geometry {
     warped: Option<Path>,
     bounds: skia_safe::Rect,
     resolution: f32,
-    morph: Option<(Value, Path)>,
+    morph: Vec<(Value, Path)>,
     reveal: Option<Value>,
     measured: Option<Box<Measured>>,
 }
@@ -299,17 +326,17 @@ impl Geometry {
         resolution: f32,
     ) -> Result<Self> {
         check_bounds(&original)?;
-        let morph = if let Some(track) = morph {
+        let mut targets = Vec::new();
+        for track in morph.iter().flat_map(|m| std::iter::once(*m).chain(&m.also)) {
             let target = parse(&track.to)?;
             ensure!(
                 original.is_interpolatable(&target),
                 "incompatible morph: path verbs and conic weights must match"
             );
-            Some((track.progress.clone(), target))
-        } else {
-            None
-        };
-        let measured = if reveal.is_some() && morph.is_none() {
+            targets.push((track.progress.clone(), target));
+        }
+        let morph = targets;
+        let measured = if reveal.is_some() && morph.is_empty() {
             Some(Box::new(Measured::measure(&original, resolution)?))
         } else {
             None
@@ -332,16 +359,24 @@ impl Geometry {
     pub fn full_path(&self, t: Sample) -> Result<Path> {
         if let Some(p) = &self.warped {
             Ok(p.clone())
-        } else if let Some((progress, target)) = &self.morph {
-            self.original
-                .interpolate(target, 1. - progress.unit_sample(t)?)
-                .context("morph interpolation failed")
+        } else if let Some((progress, target)) = self.morph.first() {
+            let mut path = self.original.interpolate(target, 1. - progress.unit_sample(t)?);
+            for (progress, target) in &self.morph[1..] {
+                // path + w * (target - original), as two interpolations.
+                let w = progress.unit_sample(t)?;
+                path = path
+                    .and_then(|p| p.interpolate(target, 1. / (1. + w)))
+                    .and_then(|p| p.interpolate(&self.original, 1. + w));
+            }
+            path.context("morph interpolation failed")
         } else {
             Ok(self.original.clone())
         }
     }
     pub fn sample(&self, t: Sample) -> Result<Path> {
-        let path = self.full_path(t)?;
+        self.revealed(t, self.full_path(t)?, true)
+    }
+    pub(crate) fn revealed(&self, t: Sample, path: Path, cached: bool) -> Result<Path> {
         let Some(track) = &self.reveal else {
             return Ok(path);
         };
@@ -352,61 +387,26 @@ impl Geometry {
         if fraction >= 1. {
             return Ok(path);
         }
-        if let Some(m) = &self.measured {
+        if cached && let Some(m) = &self.measured {
             return m.prefix(fraction);
         }
         let m = Measured::measure(&path, self.resolution)?;
-        if m.is_empty() {
-            Ok(Path::default())
-        } else {
-            m.prefix(fraction)
-        }
+        if m.is_empty() { Ok(Path::default()) } else { m.prefix(fraction) }
     }
     pub fn deform(&mut self, t: Sample, d: &Deform, views: Option<&Bounds>) -> Result<()> {
-        if let Some(b) = views
-            && d.references()
-                .any(|(id, path)| b.get(id).is_none_or(|v| path && v.2.is_none()))
-        {
+        if !d.ready(views) {
             self.warped = Some(Path::default());
             self.measured = None;
             return Ok(());
         }
         let fixed = d.references().next().is_none() && !d.expressions().any(Expression::timed);
-        if fixed && self.warped.is_some() && self.morph.is_none() {
+        if fixed && self.warped.is_some() && self.morph.is_empty() {
             return Ok(());
         }
         self.warped = None;
         let path = self.full_path(t)?;
         let r = path.compute_tight_bounds();
-        let guide = d.guide.as_ref().and_then(|id| views?.get(id)?.2);
-        let map = |p: Point| -> Result<Point> {
-            let (u, offset) = if r.width() > 0. {
-                ((p.x - r.left) / r.width(), p.y - r.center_y())
-            } else {
-                let span = r.height().max(f32::MIN_POSITIVE);
-                ((p.y - r.top) / span, r.center_x() - p.x)
-            };
-            let u = u.clamp(0., 1.);
-            let mut time = t;
-            time.source = p;
-            time.u = u.into();
-            let value = |e: &Option<Formula>, default| {
-                e.as_ref()
-                    .map_or(default, |v| v.0.evaluate(time, views) as f32)
-            };
-            let (x, y) = guide.map_or((p.x, p.y), |_| (u, offset));
-            let (x, y) = (value(&d.x, x), value(&d.y, y));
-            ensure!(
-                x.abs() <= MAX_COORDINATE && y.abs() <= MAX_COORDINATE,
-                "invalid deform coordinates"
-            );
-            if let Some(g) = guide {
-                let (a, v) = g.position(x.clamp(0., 1.))?;
-                Ok(a + Point::new(-v.y, v.x) * y)
-            } else {
-                Ok(Point::new(x, y))
-            }
-        };
+        let map = |p: Point| d.map(t, r, views, p);
         let mut out = PathBuilder::new();
         out.set_fill_type(path.fill_type());
         for s in path.iter() {
@@ -417,11 +417,7 @@ impl Geometry {
             // Skia exposes close as the implicit final line. Split it too.
             let at = |u: f64| {
                 let v = 1. - u;
-                let w = if s.verb() == PathVerb::Conic {
-                    f64::from(s.conic_weight())
-                } else {
-                    1.
-                };
+                let w = if s.verb() == PathVerb::Conic { f64::from(s.conic_weight()) } else { 1. };
                 let weights = match s.points().len() {
                     2 => [v, u, 0., 0.],
                     3 => [v * v, 2. * v * u * w, u * u, 0.],
@@ -439,10 +435,7 @@ impl Geometry {
                 Ok((map(p)?, 0.))
             };
             let edge = crate::curve::adaptive(4095, 0.25 / self.resolution, at)?;
-            ensure!(
-                out.count_points() + edge.len() <= 1_048_576,
-                "deformed path too large"
-            );
+            ensure!(out.count_points() + edge.len() <= 1_048_576, "deformed path too large");
             for &(p, _) in &edge[1..] {
                 out.line_to(p);
             }
@@ -486,9 +479,7 @@ impl crate::scene::Node {
             Operation::Intersect => PathOp::Intersect,
             Operation::Difference => PathOp::Difference,
         };
-        let result = path
-            .op(&parse(&b.path)?, op)
-            .context("path boolean failed")?;
+        let result = path.op(&parse(&b.path)?, op).context("path boolean failed")?;
         check_bounds(&result)?;
         Ok(result)
     }
@@ -497,12 +488,13 @@ impl crate::scene::Node {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 struct Formula(
     #[serde(deserialize_with = "Expression::coordinate")]
-    #[schemars(with="String",extend("pattern"="^=", "maxLength"=1024))]
+    #[schemars(with="String",extend("pattern"="^=", "maxLength"=16384,"x-coordinate"=true))]
     Expression,
 );
 
 /// Map sourceX, sourceY and u (horizontal fraction; vertical for zero width)
-/// in local units. With guide, x is distance fraction (default u) and y is
+/// in local units. A path moves its outline. Any other node bends the picture
+/// inside its box on a grid, so content outside the box is cut off. With guide, x is distance fraction (default u) and y is
 /// normal offset (default centered). Guide pixels become local drawing units.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -513,6 +505,48 @@ pub struct Deform {
     y: Option<Formula>,
 }
 impl Deform {
+    /// False while a referenced sibling or guide is not resolved yet.
+    pub(crate) fn ready(&self, views: Option<&Bounds>) -> bool {
+        let missing = |b: &Bounds| {
+            self.references().any(|(id, path)| b.get(id).is_none_or(|v| path && v.2.is_none()))
+        };
+        !views.is_some_and(missing)
+    }
+    /// Move one point of a shape whose bounds are `r`.
+    pub(crate) fn map(
+        &self,
+        t: Sample,
+        r: skia_safe::Rect,
+        views: Option<&Bounds>,
+        p: Point,
+    ) -> Result<Point> {
+        let guide = self.guide.as_ref().and_then(|id| views?.get(id)?.2);
+        let (u, offset) = if r.width() > 0. {
+            ((p.x - r.left) / r.width(), p.y - r.center_y())
+        } else {
+            let span = r.height().max(f32::MIN_POSITIVE);
+            ((p.y - r.top) / span, r.center_x() - p.x)
+        };
+        let u = u.clamp(0., 1.);
+        let mut time = t;
+        time.source = p;
+        time.u = u.into();
+        let value = |e: &Option<Formula>, default| {
+            e.as_ref().map_or(default, |v| v.0.evaluate(time, views) as f32)
+        };
+        let (x, y) = guide.map_or((p.x, p.y), |_| (u, offset));
+        let (x, y) = (value(&self.x, x), value(&self.y, y));
+        ensure!(
+            x.abs() <= MAX_COORDINATE && y.abs() <= MAX_COORDINATE,
+            "invalid deform coordinates"
+        );
+        if let Some(g) = guide {
+            let (a, v) = g.position(x.clamp(0., 1.).into())?;
+            Ok(a + Point::new(-v.y, v.x) * y)
+        } else {
+            Ok(Point::new(x, y))
+        }
+    }
     pub(crate) fn references(&self) -> impl Iterator<Item = (&String, bool)> {
         self.expressions()
             .flat_map(Expression::targets)

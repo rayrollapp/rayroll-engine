@@ -12,19 +12,13 @@ pub const TIME_EPSILON: f64 = 1e-9;
 
 pub fn nonnegative(value: impl Into<f64>, name: &str) -> Result<()> {
     let v = value.into();
-    ensure!(
-        v.is_finite() && v >= 0.,
-        "{name} must be finite and nonnegative"
-    );
+    ensure!(v.is_finite() && v >= 0., "{name} must be finite and nonnegative");
     Ok(())
 }
 
 pub fn positive(value: impl Into<f64>, name: &str) -> Result<()> {
     let v = value.into();
-    ensure!(
-        v.is_finite() && v > 0.,
-        "{name} must be finite and positive"
-    );
+    ensure!(v.is_finite() && v > 0., "{name} must be finite and positive");
     Ok(())
 }
 
@@ -36,25 +30,15 @@ pub fn not_blank(value: &str, name: &str) -> Result<()> {
 }
 
 pub fn local_file(path: &Path) -> Result<PathBuf> {
-    let file = path
-        .canonicalize()
-        .with_context(|| format!("locate media {}", path.display()))?;
-    ensure!(
-        file.is_file(),
-        "media path is not a file: {}",
-        path.display()
-    );
+    let file = path.canonicalize().with_context(|| format!("locate media {}", path.display()))?;
+    ensure!(file.is_file(), "media path is not a file: {}", path.display());
     Ok(file)
 }
 
 pub fn number(value: Option<&Value>, default: f64, field: &str) -> Result<f64> {
-    value.map_or(Ok(default), |v| {
-        v.as_f64()
-            .with_context(|| format!("{field} must be a number"))
-    })
+    value.map_or(Ok(default), |v| v.as_f64().with_context(|| format!("{field} must be a number")))
 }
 
 pub fn lookup<'a, T>(map: &'a BTreeMap<String, T>, name: &str, kind: &str) -> Result<&'a T> {
-    map.get(name)
-        .with_context(|| format!("unknown {kind} {name:?}"))
+    map.get(name).with_context(|| format!("unknown {kind} {name:?}"))
 }

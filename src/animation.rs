@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use skia_safe::Color;
-const COLOR_PATTERN: &str = r"^(#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?|=hsl\(.+\))$";
+pub(crate) const COLOR_PATTERN: &str = r"^(#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?|=hsl\(.+\))$";
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -113,11 +113,7 @@ impl TryFrom<String> for Ink {
             )));
         };
         let n = u32::from_str_radix(hex, 16)?;
-        Ok(Self::Rgba(Color::from(if hex.len() == 6 {
-            n | 0xff000000
-        } else {
-            n.rotate_right(8)
-        })))
+        Ok(Self::Rgba(Color::from(if hex.len() == 6 { n | 0xff000000 } else { n.rotate_right(8) })))
     }
 }
 
@@ -127,6 +123,7 @@ impl Ink {
             Self::Rgba(c) => Ok(*c),
             Self::Invalid(message) => anyhow::bail!("{message}"),
             Self::Hsl(parts) => {
+                parts.scoped(&t)?;
                 let [h, s, l] = parts.run(t, None);
                 ensure!(
                     h.is_finite() && (0.0..=100.).contains(&s) && (0.0..=100.).contains(&l),
@@ -196,19 +193,11 @@ impl ColorTrack {
         let alpha = wa + wb;
         let linear = |c: u8| {
             let s = f64::from(c) / 255.;
-            if s <= 0.04045 {
-                s / 12.92
-            } else {
-                ((s + 0.055) / 1.055).powf(2.4)
-            }
+            if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
         };
         let mix = |x, y| {
             let l = (wa * linear(x) + wb * linear(y)) / alpha;
-            let s = if l <= 0.0031308 {
-                12.92 * l
-            } else {
-                1.055 * l.powf(1. / 2.4) - 0.055
-            };
+            let s = if l <= 0.0031308 { 12.92 * l } else { 1.055 * l.powf(1. / 2.4) - 0.055 };
             (255. * s).round() as u8
         };
         if alpha == 0. {

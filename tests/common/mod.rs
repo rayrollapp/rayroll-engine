@@ -27,10 +27,7 @@ pub fn scratch(label: &str) -> Scratch {
     let dir = std::env::temp_dir().join(format!(
         "velora-{label}-{id}-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     ));
     fs::create_dir(&dir).unwrap();
     Scratch(dir)
@@ -43,14 +40,7 @@ pub fn ffmpeg() -> Command {
 pub fn tone(path: &Path) {
     assert!(
         ffmpeg()
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:duration=1"
-            ])
+            .args(["-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1"])
             .arg(path)
             .status()
             .unwrap()
@@ -62,16 +52,10 @@ pub fn audio_samples(path: &Path) -> Vec<u8> {
     let result = ffmpeg()
         .args(["-v", "error", "-i"])
         .arg(path)
-        .args([
-            "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "s16le", "-",
-        ])
+        .args(["-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"])
         .output()
         .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     result.stdout
 }
 

@@ -1,0 +1,77 @@
+{
+ "width": 640,
+ "height": 360,
+ "fps": 30,
+ "duration": 5,
+ "background": "#101820",
+ "library": "motion.json",
+ "nodes": [
+  {
+   "use": "particles",
+   "props": {
+    "collider": {
+     "kind": "path",
+     "id": "wall",
+     "stroke": "#C9D6DF",
+     "stroke_width": 2,
+     "fill": "#00000000",
+     "path": "M60 150 L250 205 M300 215 Q450 380 600 215 M470 120 L560 112"
+    },
+    "n": 130,
+    "every": 0.02,
+    "life": 2.6,
+    "seed": 11,
+    "x0": 40,
+    "y0": -10,
+    "x1": 600,
+    "y1": -10,
+    "speed": 260,
+    "angle": 90,
+    "spread": 20,
+    "g": 900,
+    "drag": 0.1,
+    "wind": 350,
+    "e": 0.45,
+    "mu": 0.15,
+    "size": 5,
+    "hue": 193,
+    "hue2": 193,
+    "sat": 80,
+    "light": 66,
+    "light2": 66
+   }
+  },
+  {
+   "use": "particles",
+   "props": {
+    "collider": {
+     "kind": "path",
+     "id": "wall",
+     "path": "M60 150 L250 205 M300 215 Q450 380 600 215 M470 120 L560 112",
+     "opacity": 0
+    },
+    "n": 60,
+    "every": 0.03,
+    "life": 1.8,
+    "seed": 700,
+    "x0": 600,
+    "y0": 345,
+    "x1": 600,
+    "y1": 345,
+    "speed": 520,
+    "angle": -118,
+    "spread": 14,
+    "g": 700,
+    "drag": 0.1,
+    "e": 0.3,
+    "mu": 0.4,
+    "size": 5,
+    "hue": 40,
+    "hue2": 20,
+    "sat": 95,
+    "light": 62,
+    "light2": 55
+   }
+  }
+ ]
+}

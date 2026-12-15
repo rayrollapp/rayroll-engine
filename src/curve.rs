@@ -28,7 +28,7 @@ pub enum Width {
     Pixels(#[schemars(range(min = 0, max = 16777216))] f64),
     Profile(
         #[serde(deserialize_with = "Expression::coordinate")]
-        #[schemars(with="String",extend("pattern"="^=", "maxLength"=1024))]
+        #[schemars(with="String",extend("pattern"="^=", "maxLength"=16384,"x-coordinate"=true))]
         Expression,
     ),
 }
@@ -58,10 +58,10 @@ pub struct Curve {
     /// Sample sibling paths in parent pixels, e.g. =lerp(pointX(a,u),pointX(b,u),progress).
     /// Use (side+1)/2 instead of progress to join two guides with a ribbon.
     #[serde(deserialize_with = "Expression::coordinate")]
-    #[schemars(with="String",extend("pattern"="^=", "maxLength"=1024))]
+    #[schemars(with="String",extend("pattern"="^=", "maxLength"=16384,"x-coordinate"=true))]
     pub x: Expression,
     #[serde(deserialize_with = "Expression::coordinate")]
-    #[schemars(with="String",extend("pattern"="^=", "maxLength"=1024))]
+    #[schemars(with="String",extend("pattern"="^=", "maxLength"=16384,"x-coordinate"=true))]
     pub y: Expression,
     /// Ribbon only. Full width in pixels, e.g. =40*sin(PI*u). The coordinates
     /// define a centerline with side=0. Each edge is offset by half the width.
@@ -116,13 +116,11 @@ impl Curve {
             "curve.width requires ribbon mode"
         );
         if let Some(Width::Pixels(w)) = self.width {
-            ensure!(
-                (0.0..=f64::from(MAX_COORDINATE)).contains(&w),
-                "invalid curve.width"
-            );
+            ensure!((0.0..=f64::from(MAX_COORDINATE)).contains(&w), "invalid curve.width");
         }
         for expr in self.expressions() {
             expr.validate_syntax()?;
+            expr.scoped(&t)?;
         }
         if let Some(rope) = &self.rope {
             ensure!(
@@ -143,12 +141,8 @@ impl Curve {
     ) -> Result<(Center, f32)> {
         t.u = u;
         if let Some(g) = guide {
-            let (origin, tangent) = g.position(u as f32)?;
-            t.guide = Basis {
-                origin,
-                tangent,
-                length: g.length,
-            };
+            let (origin, tangent) = g.position(u)?;
+            t.guide = Basis { origin, tangent, length: g.length };
         }
         let (x, y) = (self.x.evaluate(t, views), self.y.evaluate(t, views));
         ensure!(
@@ -161,20 +155,14 @@ impl Curve {
         if guide.is_some() {
             let (o, v) = (t.guide.origin, t.guide.tangent);
             let (tx, ty) = (f64::from(v.x), f64::from(v.y));
-            p = Center(
-                f64::from(o.x) + tx * x - ty * y,
-                f64::from(o.y) + ty * x + tx * y,
-            );
+            p = Center(f64::from(o.x) + tx * x - ty * y, f64::from(o.y) + ty * x + tx * y);
         }
         let width = match &self.width {
             None => return Ok((p, 0.)),
             Some(Width::Pixels(w)) => *w,
             Some(Width::Profile(expr)) => expr.evaluate(t, views),
         };
-        ensure!(
-            (0.0..=f64::from(MAX_COORDINATE)).contains(&width),
-            "invalid curve.width at u={u}"
-        );
+        ensure!((0.0..=f64::from(MAX_COORDINATE)).contains(&width), "invalid curve.width at u={u}");
         Ok((p, width as f32 * 0.5))
     }
 
@@ -204,9 +192,7 @@ impl Curve {
                     }
                     Ok(v)
                 } else {
-                    (0..n)
-                        .map(|i| at(i as f64 / steps as f64))
-                        .collect::<Result<Vec<_>>>()
+                    (0..n).map(|i| at(i as f64 / steps as f64)).collect::<Result<Vec<_>>>()
                 }
             };
             let positions =
@@ -279,11 +265,7 @@ impl From<Center> for Point {
 fn ribbon_edges(centers: &[(Center, f32)]) -> (Vec<Point>, Vec<Point>) {
     let unit = |x: f64, y: f64| {
         let len = x.hypot(y);
-        if len == 0. {
-            (0., 0., 0.)
-        } else {
-            (x / len, y / len, len)
-        }
+        if len == 0. { (0., 0., 0.) } else { (x / len, y / len, len) }
     };
     let mut spine: Vec<_> = centers.iter().map(|v| v.0).collect();
     spine.dedup();

@@ -18,6 +18,9 @@ const NO_NUL_PATTERN: &str = "^[^\\u0000]*$";
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
+    /// Core output from compile. Allows internal binding programs in expression fields.
+    #[serde(default)]
+    pub compiled: bool,
     #[serde(default = "default_width")]
     #[schemars(range(min = 2, max = MAX_SIDE), extend("multipleOf" = 2))]
     pub width: u32,
@@ -68,7 +71,7 @@ fn black() -> ColorTrack {
 fn white() -> ColorTrack {
     ColorTrack::Solid(Ink::Rgba(skia_safe::Color::WHITE))
 }
-fn center() -> f32 {
+pub(crate) fn center() -> f32 {
     0.5
 }
 fn one() -> Value {
@@ -87,13 +90,15 @@ fn transition_duration() -> f64 {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(extend("allOf" = [
+    {"if":{"properties":{"release":{"type":"object"}},"required":["release"]},"then":{"properties":{"ballistic":{"type":"null"},"follow":{"type":"null"},"motion_path":{"type":"null"}}}},
     {"if":{"properties":{"follow":{"type":"object"}},"required":["follow"]},"then":{"properties":{"motion_path":{"type":"null"}}}},
     {"if":{"properties":{"kind":{"const":"text"}}},"then":{"required":["text"],"properties":{"text":{"type":"string"}}}},
     {"if":{"properties":{"kind":{"const":"path"}}},"then":{"required":["path"],"properties":{"path":{"type":"string","minLength":1}}}},
     {"if":{"properties":{"kind":{"enum":["image","svg","video"]}}},"then":{"required":["src"],"properties":{"src":{"type":"string","minLength":1}}}},
     {"if":{"properties":{"kind":{"const":"svg"}}},"else":{"properties":{"elements":{"maxItems":0}}}},
+    {"if":{"properties":{"kind":{"enum":["svg","group"]}}},"else":{"properties":{"rig":{"type":"null"}}}},
     {"if":{"properties":{"kind":{"const":"curve"}}},"then":{"required":["curve"],"properties":{"curve":{"type":"object"},"path":{"type":"null"}}},"else":{"properties":{"curve":{"type":"null"}}}},
-    {"if":{"properties":{"kind":{"const":"path"}}},"else":{"properties":{"morph":{"type":"null"},"boolean":{"type":"null"},"deform":{"type":"null"}}}},
+    {"if":{"properties":{"kind":{"const":"path"}}},"else":{"properties":{"morph":{"type":"null"},"boolean":{"type":"null"}}}},
     {"if":{"properties":{"kind":{"enum":["path","curve"]}}},"else":{"properties":{"reveal":{"type":"null"}}}},
     {"if":{"properties":{"kind":{"const":"group"}}},"else":{"properties":{"children":{"maxItems":0}}}}
 ]))]
@@ -122,6 +127,7 @@ pub struct Node {
     /// Position, size and rotation can read sibling bounds, e.g. =ship.centerX or =ship.top-30.
     /// For sibling paths or curves use pathLength(id), pointX(id,t), pointY(id,t),
     /// normalX(id,t), normalY(id,t) and tangentAngle(id,t) in degrees. t is a clamped distance fraction.
+    /// nearestU(id,x,y) gives the closest distance fraction. distanceToPath(id,x,y) gives pixels.
     pub x: Value,
     #[serde(default)]
     pub y: Value,
@@ -141,6 +147,9 @@ pub struct Node {
     #[serde(default)]
     /// Depth in pixels toward the viewer. Siblings still paint in document order.
     pub z: Value,
+    #[serde(default)]
+    /// Paint order among siblings. Higher values paint later and ties keep document order.
+    pub order: Value,
     #[serde(default = "one")]
     pub opacity: Value,
     #[serde(default = "center")]
@@ -181,7 +190,9 @@ pub struct Node {
     pub align: Align,
     #[serde(default)]
     pub justify: Align,
-    pub text: Option<String>,
+    /// Literal text. {=expr} shows a computed number rounded to an integer and
+    /// {=expr:N} keeps N decimals from 0 to 6. Placeholders use this node's clock.
+    pub text: Option<Text>,
     #[serde(default = "font_family")]
     #[schemars(extend("pattern" = NO_NUL_PATTERN))]
     pub font: String,
@@ -202,6 +213,12 @@ pub struct Node {
     /// The anchor follows this route relative to the layout origin. Unsized paths use their own bounds.
     pub motion_path: Option<crate::paths::MotionPath>,
     pub ballistic: Option<Box<crate::physics::Ballistic>>,
+    /// A rigid body among its siblings. Bodies collide with each other and with fixed paths.
+    pub body: Option<Box<crate::rigid::Body>>,
+    /// Free-layout state stepped from the previous tick. Siblings it reads must hold still.
+    pub simulate: Option<Box<crate::physics::Simulate>>,
+    /// Free-layout x/y tracks only. Other tracks and children keep their clocks.
+    pub release: Option<Box<crate::physics::Release>>,
     /// Overlay pinned by its anchor to a sibling. x/y offset it in parent pixels.
     /// Hidden while the target is inactive or collapsed. A transparent guide still works.
     pub follow: Option<crate::paths::Follow>,
@@ -211,6 +228,10 @@ pub struct Node {
     pub reveal: Option<Value>,
     #[serde(default)]
     pub elements: Vec<crate::svg::Element>,
+    /// Skeleton of an SVG in root user units, or of a group in its local pixels.
+    pub rig: Option<Box<crate::rig::Rig>>,
+    /// Follow a bone of the parent group's rig, about this node's anchor.
+    pub attach: Option<Box<crate::constraints::Attach>>,
     pub enter: Option<Transition>,
     pub exit: Option<Transition>,
 }
@@ -229,32 +250,10 @@ pub enum Kind {
     Svg,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema, PartialEq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum Blend {
-    #[default]
-    Normal,
-    Multiply,
-    Screen,
-    Overlay,
-    Add,
-    Difference,
-    DestinationIn,
-}
-impl Blend {
-    pub(crate) fn skia(self) -> skia_safe::BlendMode {
-        use skia_safe::BlendMode as B;
-        match self {
-            Self::Normal => B::SrcOver,
-            Self::Multiply => B::Multiply,
-            Self::Screen => B::Screen,
-            Self::Overlay => B::Overlay,
-            Self::Add => B::Plus,
-            Self::Difference => B::Difference,
-            Self::DestinationIn => B::DstIn,
-        }
-    }
-}
+crate::paint::skia_enum!(#[derive(Serialize)] Blend => skia_safe::BlendMode {
+    Normal => SrcOver, Multiply => Multiply, Screen => Screen, Overlay => Overlay,
+    Add => Plus, Difference => Difference, DestinationIn => DstIn,
+});
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -325,10 +324,11 @@ pub enum Effect {
 pub enum Value {
     Constant(f32),
     /// Arithmetic starting with =. Variables are time, duration, progress, index, count, width, height, PI and TAU.
-    /// Functions include asin(x), acos(x), exp(x), log(x) (natural), lerp(a,b,t), clamp(x,lo,hi),
+    /// bounceTime is seconds since the latest contact of the nearest ballistic.floor, negative before the first.
+    /// nth(i,v0,v1,...) picks a value by floored index. Functions include asin(x), acos(x), exp(x), log(x) (natural), lerp(a,b,t), clamp(x,lo,hi),
     /// map(x,in0,in1,out0,out1), smoothstep(lo,hi,x) and deterministic random(seed) in [0,1) or random(seed,lo,hi).
     /// Use length(x,y), dot(x,y,a,b), cross(x,y,a,b), distance(x,y,a,b) and angle(x,y,a,b) in degrees from (x,y) to (a,b).
-    Expression(#[schemars(extend("pattern"="^=", "maxLength"=1024))] Expression),
+    Expression(#[schemars(extend("pattern"="^=", "maxLength"=16384))] Expression),
     Spring(Spring),
     Keyframes(#[schemars(length(min = 1))] Vec<Keyframe>),
 }
@@ -349,6 +349,70 @@ pub struct Keyframe {
     #[serde(default)]
     /// Curve leading from this keyframe to the next.
     pub easing: Easing,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(from = "String")]
+#[schemars(with = "String")]
+pub struct Text {
+    source: String,
+    /// Literal text before each placeholder, its value and decimal places.
+    parts: Vec<(String, Value, usize)>,
+    tail: String,
+    error: Option<String>,
+}
+
+impl std::ops::Deref for Text {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.source
+    }
+}
+
+impl From<String> for Text {
+    fn from(source: String) -> Self {
+        let (mut parts, mut error) = (Vec::new(), None);
+        let mut rest = source.as_str();
+        while let Some((literal, tail)) = rest.split_once("{=") {
+            let Some((body, after)) = tail.split_once('}') else {
+                error = Some(format!("unclosed placeholder in {source:?}"));
+                break;
+            };
+            let (formula, digits) = match body.rsplit_once(':') {
+                Some((f, n)) => (f, n.parse().ok().filter(|n| *n <= 6)),
+                None => (body, Some(0)),
+            };
+            let value = Expression::try_from(format!("={formula}"));
+            let (Some(digits), Ok(value)) = (digits, value) else {
+                let shown = format!("{{={body}}}");
+                error = Some(format!("placeholder {shown:?} needs decimals from 0 to 6"));
+                break;
+            };
+            parts.push((literal.to_owned(), Value::Expression(value), digits));
+            rest = after;
+        }
+        let tail = rest.to_owned();
+        Self { source, parts, tail, error }
+    }
+}
+
+impl Text {
+    /// The displayed string. Text without placeholders is unchanged.
+    pub(crate) fn at(&self, t: Sample) -> Result<std::borrow::Cow<'_, str>> {
+        if self.parts.is_empty() {
+            return Ok(self.source.as_str().into());
+        }
+        let mut out = String::new();
+        for (literal, value, digits) in &self.parts {
+            let x = value.precise(t);
+            ensure!(x.is_finite(), "invalid text value {x} at {}s", t.seconds as f32);
+            let scale = 10_f64.powi(*digits as i32);
+            // Round half away from zero and never show -0.
+            out += &format!("{literal}{:.*}", digits, (x * scale).round() / scale + 0.);
+        }
+        out += &self.tail;
+        Ok(out.into())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
@@ -389,6 +453,8 @@ pub(crate) struct Sample {
     pub duration: f64,
     pub canvas: (u32, u32),
     pub instance: [u32; 2],
+    pub bounce: Option<crate::physics::Contact>,
+    pub state: [f64; 8],
 }
 
 impl Sample {
@@ -397,16 +463,14 @@ impl Sample {
         Self {
             u: 0.,
             source: unset,
-            guide: crate::curve::Basis {
-                origin: unset,
-                tangent: unset,
-                length: f64::NAN,
-            },
+            guide: crate::curve::Basis { origin: unset, tangent: unset, length: f64::NAN },
             side: 0.,
             seconds,
             duration: 1.,
             canvas: (1, 1),
             instance: [0, 1],
+            bounce: None,
+            state: [f64::NAN; 8],
             tolerance: 8.0 * f64::EPSILON * seconds.abs(),
         }
     }
@@ -431,11 +495,7 @@ impl Sample {
 }
 
 // The selector binds each preset name and range to its actual scene field.
-type Property = (
-    &'static str,
-    RangeInclusive<f32>,
-    fn(&Node) -> Option<&Value>,
-);
+type Property = (&'static str, RangeInclusive<f32>, fn(&Node) -> Option<&Value>);
 // Beyond 2^24, adjacent pixel coordinates are indistinguishable in Skia's f32 geometry.
 pub(crate) const MAX_COORDINATE: f32 = (1 << 24) as f32;
 pub(crate) const SIGNED: RangeInclusive<f32> = -MAX_COORDINATE..=MAX_COORDINATE;
@@ -457,14 +517,13 @@ pub(crate) const PROPERTIES: &[Property] = &[
     ("tilt_x", f32::MIN..=f32::MAX, |n| Some(&n.tilt_x)),
     ("tilt_y", f32::MIN..=f32::MAX, |n| Some(&n.tilt_y)),
     ("z", SIGNED, |n| Some(&n.z)),
+    ("order", SIGNED, |n| Some(&n.order)),
     ("scale", NONNEGATIVE, |n| Some(&n.scale)),
     ("opacity", 0.0..=1.0, |n| Some(&n.opacity)),
     ("radius", NONNEGATIVE, |n| Some(&n.radius)),
     ("stroke_width", NONNEGATIVE, |n| Some(&n.stroke_width)),
     ("blur", NONNEGATIVE, |n| Some(&n.blur)),
-    ("font_size", f32::MIN_POSITIVE..=MAX_COORDINATE, |n| {
-        Some(&n.font_size)
-    }),
+    ("font_size", f32::MIN_POSITIVE..=MAX_COORDINATE, |n| Some(&n.font_size)),
 ];
 
 pub(crate) fn property_range(name: &str) -> Result<&'static RangeInclusive<f32>> {
@@ -520,7 +579,7 @@ impl Value {
             _ => x.is_finite(),
         };
         if let (false, Self::Expression(e)) = (valid, self) {
-            e.validate().with_context(|| name.to_string())?;
+            e.validate().and_then(|_| e.scoped(&t)).with_context(|| name.to_string())?;
         }
         ensure!(valid, "invalid {name} value {x} at {}s", t.seconds as f32);
         Ok(x)
@@ -528,33 +587,30 @@ impl Value {
 
     pub(crate) fn unit_sample(&self, time: Sample) -> Result<f32> {
         let x = self.sample(time);
-        ensure!(
-            x.is_finite(),
-            "nonfinite animation value at {}s",
-            time.seconds
-        );
+        ensure!(x.is_finite(), "nonfinite animation value at {}s", time.seconds);
         Ok(x.clamp(0., 1.))
     }
 
     pub(crate) fn sample(&self, time: Sample) -> f32 {
+        self.precise(time) as f32
+    }
+    pub(crate) fn precise(&self, time: Sample) -> f64 {
         let keys = match self {
-            Self::Constant(value) => return *value,
-            Self::Expression(e) => return e.sample(time) as f32,
-            Self::Spring(s) => return s.sample(time.seconds),
+            Self::Constant(value) => return f64::from(*value),
+            Self::Expression(e) => return e.sample(time),
+            Self::Spring(s) => return s.sample(time.seconds).into(),
             Self::Keyframes(keys) => keys,
         };
         let right = keys.partition_point(|key| time.reached(key.time));
         if right == 0 {
-            return keys.first().map_or(0.0, |key| key.value);
+            return keys.first().map_or(0.0, |key| key.value.into());
         }
         let a = &keys[right - 1];
         let Some(b) = keys.get(right) else {
-            return a.value;
+            return a.value.into();
         };
-        let progress = a
-            .easing
-            .sample((time.seconds - a.time).max(0.) / (b.time - a.time));
-        (f64::from(a.value) * (1.0 - progress) + f64::from(b.value) * progress) as f32
+        let progress = a.easing.sample((time.seconds - a.time).max(0.) / (b.time - a.time));
+        f64::from(a.value) * (1.0 - progress) + f64::from(b.value) * progress
     }
 
     pub(crate) fn validate(
@@ -624,17 +680,11 @@ impl Scene {
 
     /// Output covers [from, to) in seconds. The scene clock stays absolute.
     pub fn select(&mut self, from: f64, to: f64) -> Result<()> {
-        ensure!(
-            0. <= from && from < to && to <= self.duration,
-            "invalid render interval"
-        );
+        ensure!(0. <= from && from < to && to <= self.duration, "invalid render interval");
         let boundary = |t: f64| {
             let x = t * f64::from(self.fps);
             let floor = x.floor() as u32;
-            if self
-                .clock(f64::from(floor) / f64::from(self.fps))
-                .reached(t)
-            {
+            if self.clock(f64::from(floor) / f64::from(self.fps)).reached(t) {
                 floor
             } else {
                 floor.saturating_add(1)
@@ -663,10 +713,7 @@ impl Scene {
             let range = self.output_frames();
             let done = i - range.start + 1;
             if done == 1 || done.is_multiple_of(self.fps) || i + 1 == range.end {
-                eprintln!(
-                    "{}",
-                    serde_json::json!({"rendered":done,"total":range.len()})
-                );
+                eprintln!("{}", serde_json::json!({"rendered":done,"total":range.len()}));
             }
         }
     }
@@ -692,12 +739,8 @@ impl Scene {
     }
     pub(crate) fn shot(&self, i: usize, base: &Path, frames: bool) -> Result<Node> {
         let mut root = self.nodes[i].clone();
-        root.children = self
-            .plan
-            .as_ref()
-            .unwrap()
-            .load(i, base)
-            .with_context(|| format!("sequence[{i}]"))?;
+        root.children =
+            self.plan.as_ref().unwrap().load(i, base).with_context(|| format!("sequence[{i}]"))?;
         self.validate_nodes(base, frames, std::slice::from_ref(&root))
             .with_context(|| format!("sequence[{i}]"))?;
         Ok(root)
@@ -715,27 +758,17 @@ impl Scene {
                 .all(|side| (2..=MAX_SIDE).contains(&side) && side.is_multiple_of(2)),
             "width and height must be even numbers between 2 and {MAX_SIDE}"
         );
-        ensure!(
-            self.width * self.height <= MAX_PIXELS,
-            "canvas area exceeds {MAX_PIXELS} pixels"
-        );
-        ensure!(
-            (1..=MAX_FPS).contains(&self.fps),
-            "fps must be between 1 and {MAX_FPS}"
-        );
+        ensure!(self.width * self.height <= MAX_PIXELS, "canvas area exceeds {MAX_PIXELS} pixels");
+        ensure!((1..=MAX_FPS).contains(&self.fps), "fps must be between 1 and {MAX_FPS}");
         ensure!(
             self.duration > 0.0 && self.duration * f64::from(self.fps) <= f64::from(u32::MAX),
             "duration must be positive and fit within the frame limit"
         );
         positive(self.focal_distance, "focal_distance")?;
-        self.background
-            .validate(self.clock(0.))
-            .context("background")?;
+        self.background.validate(self.clock(0.)).context("background")?;
         if frames && self.background.timed() {
             for (frame, t) in self.samples(&[]) {
-                self.background
-                    .sample(t)
-                    .with_context(|| format!("background: frame {frame}"))?;
+                self.background.sample(t).with_context(|| format!("background: frame {frame}"))?;
             }
         }
         for (i, audio) in self.audio.iter().enumerate() {
@@ -751,11 +784,8 @@ impl Scene {
     }
     pub(crate) fn validate_nodes(&self, base: &Path, frames: bool, nodes: &[Node]) -> Result<()> {
         check_links(nodes, self.camera.as_ref())?;
-        let mut pass = Pass {
-            ids: HashSet::new(),
-            chain: Vec::new(),
-            frames,
-        };
+        ensure!(nodes.iter().all(|n| n.attach.is_none()), "attach requires a parent group rig");
+        let mut pass = Pass { ids: HashSet::new(), chain: Vec::new(), frames };
         let size = (self.width as f32, self.height as f32);
         for (i, node) in nodes.iter().enumerate() {
             node.validate(self, base, self.clock(0.), size, &mut pass)
@@ -799,16 +829,11 @@ pub(crate) fn check_links(
 ) -> Result<(Vec<usize>, Vec<Links>)> {
     let mut links = vec![Links::default(); nodes.len()];
     if let Some(c) = camera {
-        ensure!(
-            c.zoom > 0. && c.zoom <= MAX_COORDINATE,
-            "invalid camera zoom"
-        );
+        ensure!(c.zoom > 0. && c.zoom <= MAX_COORDINATE, "invalid camera zoom");
         not_blank(&c.follow, "camera.follow")?;
     }
     if camera.is_none()
-        && !nodes
-            .iter()
-            .any(|n| n.references().next().is_some() || n.guide().is_some())
+        && !nodes.iter().any(|n| n.references().next().is_some() || n.guide().is_some())
     {
         return Ok((Vec::new(), links));
     }
@@ -845,7 +870,7 @@ pub(crate) fn check_links(
             }
             Ok(j)
         };
-        for (id, path) in n.layer_references() {
+        for (id, path) in n.layer_references().chain(n.rig_references()) {
             deps[i].push(read(id, path)?);
         }
         // SVG elements deform at paint time, independently of their enclosing box.
@@ -929,31 +954,39 @@ impl Node {
     pub(crate) fn references(&self) -> impl Iterator<Item = (&String, bool)> {
         let elements = self.elements.iter().filter_map(|e| e.deform.as_deref());
         self.layer_references()
+            .chain(self.rig_references())
             .chain(elements.flat_map(|d| d.references()))
+    }
+    pub(crate) fn rig_references(&self) -> impl Iterator<Item = (&String, bool)> {
+        self.rig.iter().flat_map(|r| r.references()).map(|(id, path)| (id, *path))
     }
     pub(crate) fn layer_references(&self) -> impl Iterator<Item = (&String, bool)> {
         [&self.x, &self.y, &self.rotation]
             .into_iter()
             .chain(&self.width)
             .chain(&self.height)
+            .chain(self.simulate.iter().flat_map(|s| s.step.values()))
             .flat_map(Value::targets)
             .chain(self.curve.iter().flat_map(|c| c.targets()))
             .map(|(id, path)| (id, *path))
             .chain(self.deform.iter().flat_map(|d| d.references()))
     }
     pub(crate) fn overlay(&self) -> bool {
-        self.layer_references().next().is_some()
+        self.simulate.is_some() || self.body.is_some() || self.layer_references().next().is_some()
     }
 
     pub(crate) fn tilted(&self) -> bool {
-        [&self.tilt_x, &self.tilt_y]
-            .iter()
-            .any(|v| !matches!(v, Value::Constant(0.)))
+        [&self.tilt_x, &self.tilt_y].iter().any(|v| !matches!(v, Value::Constant(0.)))
+    }
+    pub(crate) fn svg_geometry(&self) -> bool {
+        self.deforms().next().is_some()
+            || self.rig.is_some()
+            || self.elements.iter().any(|e| e.mesh.is_some())
     }
     pub(crate) fn needs_geometry_pass(&self) -> bool {
         self.guide().is_some()
             || self.overlay()
-            || self.deforms().next().is_some()
+            || self.svg_geometry()
             || self.camera.is_some()
             || self.tilted()
             || matches!(self.z, Value::Keyframes(_))
@@ -967,12 +1000,26 @@ impl Node {
             .map(|f| f.target.as_str())
             .or_else(|| self.curve.as_ref()?.guide.as_deref())
     }
+    pub(crate) fn position_time(&self, t: Sample) -> Sample {
+        self.release.as_ref().map_or(t, |r| if t.reached(r.at) { t.at(r.at) } else { t })
+    }
+    pub(crate) fn displacement_at(&self, t: Sample) -> Result<skia_safe::Point> {
+        if let Some(r) = &self.release
+            && t.reached(r.at)
+        {
+            return r.flight(self, t)?.offset(t.at((t.seconds - r.at).max(0.)));
+        }
+        self.ballistic.as_ref().map_or(Ok(skia_safe::Point::default()), |b| b.offset(t))
+    }
+    fn property_time(&self, t: Sample, owner: &str, name: &str) -> Sample {
+        if owner.is_empty() && matches!(name, "x" | "y") { self.position_time(t) } else { t }
+    }
     pub(crate) fn check_dynamic(&self, t: Sample) -> Result<()> {
         for (name, range, field) in PROPERTIES {
             if let Some(v @ (Value::Expression(_) | Value::Spring(_))) = field(self)
                 && v.targets().is_empty()
             {
-                v.checked(t, name, range)?;
+                v.checked(self.property_time(t, "", name), name, range)?;
             }
         }
         if let Some(g) = &self.gradient {
@@ -998,12 +1045,6 @@ impl Node {
         local_file(&base.join(src))
     }
 
-    pub fn local_time(&self, parent_time: f64, parent_duration: f64) -> Option<(f64, f64)> {
-        let mut parent = Sample::new(parent_time);
-        parent.duration = parent_duration;
-        self.local_sample(parent).map(|t| (t.seconds, t.duration))
-    }
-
     pub(crate) fn local_sample(&self, parent: Sample) -> Option<Sample> {
         if !parent.reached(self.start) || parent.reached(parent.duration) {
             return None;
@@ -1015,7 +1056,17 @@ impl Node {
             instance: self.instance.unwrap_or(parent.instance),
             ..parent
         };
-        (!local.reached(duration)).then_some(local)
+        (!local.reached(duration)).then(|| self.contact(local))
+    }
+
+    // Nested clocks share the floor contact of the nearest ballistic node.
+    fn contact(&self, mut t: Sample) -> Sample {
+        let own = self.ballistic.as_ref().and_then(|b| b.floor_clock(t));
+        t.bounce = own.or_else(|| t.bounce.map(|c| c.delay(self.start)));
+        if let Some(s) = &self.simulate {
+            t.state = s.initial(t);
+        }
+        t
     }
 
     // Layout, projection and the camera-plane check must agree on the anchor box.
@@ -1050,11 +1101,7 @@ impl Node {
         (w, h): (f32, f32),
         scale: f32,
     ) -> Result<Option<[f32; 9]>> {
-        let (x, y, z) = (
-            self.tilt_x.sample(t),
-            self.tilt_y.sample(t),
-            self.z.sample(t),
-        );
+        let (x, y, z) = (self.tilt_x.sample(t), self.tilt_y.sample(t), self.z.sample(t));
         if x == 0. && y == 0. && z == 0. {
             return Ok(None);
         }
@@ -1082,17 +1129,16 @@ impl Node {
     // Path and SVG element tracks, which lie outside the property table.
     fn outer_tracks(&self) -> impl Iterator<Item = Track<'_>> {
         crate::paths::tracks("", &self.motion_path, &self.morph, &self.reveal)
-            .chain(
-                self.follow
-                    .iter()
-                    .map(|f| ("", "follow.progress", UNBOUNDED, &f.progress)),
-            )
-            .chain(
-                self.displacement
-                    .iter()
-                    .map(|d| ("", "displacement.scale", &SIGNED, &d.scale)),
-            )
+            .chain(self.follow.iter().map(|f| ("", "follow.progress", UNBOUNDED, &f.progress)))
+            .chain(self.displacement.iter().map(|d| ("", "displacement.scale", &SIGNED, &d.scale)))
             .chain(self.elements.iter().flat_map(|e| e.tracks()))
+            .chain(self.rig.iter().flat_map(|r| r.tracks()))
+            .chain(self.attach.iter().flat_map(|a| a.tracks()))
+            .chain(
+                self.text
+                    .iter()
+                    .flat_map(|t| t.parts.iter().map(|p| ("", "text", UNBOUNDED, &p.1))),
+            )
     }
 
     // Validation sees time 0. An export also judges values that follow the clock
@@ -1118,40 +1164,37 @@ impl Node {
             ("gradient.to", gradient.map(|g| &g.to)),
         ]
         .into_iter()
-        .chain(gradient.into_iter().flat_map(|g| {
-            g.stops
-                .iter()
-                .map(|stop| ("gradient stop", Some(&stop.color)))
-        }))
+        .chain(
+            gradient
+                .into_iter()
+                .flat_map(|g| g.stops.iter().map(|stop| ("gradient stop", Some(&stop.color)))),
+        )
         .filter_map(|(name, color)| Some((name, color.filter(|c| c.timed())?)))
         .collect();
         let projected = tracks.iter().any(|track| {
             track.0.is_empty()
                 && ["tilt_x", "tilt_y", "z", "scale", "width", "height"].contains(&track.1)
         });
-        let animated_curve = self
-            .curve
-            .as_ref()
-            .is_some_and(|c| c.timed() && c.independent() && c.rope.is_none());
-        if !animated_curve && self.ballistic.is_none() && tracks.is_empty() && colors.is_empty() {
+        let animated_curve =
+            self.curve.as_ref().is_some_and(|c| c.timed() && c.independent() && c.rope.is_none());
+        if !animated_curve
+            && self.ballistic.is_none()
+            && self.release.is_none()
+            && tracks.is_empty()
+            && colors.is_empty()
+        {
             return Ok(());
         }
         for (frame, t) in scene.samples(chain) {
             let mut drawn = || -> Result<()> {
                 for track in &tracks {
-                    check_track(track, t)?;
+                    check_track(track, self.property_time(t, track.0, track.1))?;
                 }
                 for (name, color) in &colors {
                     color.sample(t).context(*name)?;
                 }
-                if let Some(b) = &self.ballistic {
-                    b.offset(t)?;
-                }
-                if projected || animated_curve {
-                    project(t)
-                } else {
-                    Ok(())
-                }
+                self.displacement_at(t)?;
+                if projected || animated_curve { project(t) } else { Ok(()) }
             };
             drawn().with_context(|| format!("frame {frame}"))?;
         }
@@ -1176,8 +1219,7 @@ impl Node {
                     .as_ref()
                     .and_then(|id| id.get(..self.id_prefix))
                     .is_some_and(|s| s.ends_with('.')
-                        && s.bytes()
-                            .all(|c| c.is_ascii_digit() || matches!(c, b':' | b'.')))
+                        && s.bytes().all(|c| c.is_ascii_digit() || matches!(c, b':' | b'.')))
                     && self.local_id().is_some_and(|s| !s.trim().is_empty()),
                 "invalid compiled id prefix"
             );
@@ -1195,11 +1237,11 @@ impl Node {
             duration > 0.0 && self.start + duration <= parent_duration + TIME_EPSILON,
             "duration must be positive and fit within parent"
         );
-        let clock = Sample {
+        let clock = self.contact(Sample {
             duration,
             instance: self.instance.unwrap_or(parent.instance),
             ..parent
-        };
+        });
         for (name, transition) in [("enter", &self.enter), ("exit", &self.exit)] {
             if let Some(transition) = transition {
                 transition
@@ -1215,26 +1257,38 @@ impl Node {
                 value.validate(duration, name, range)?;
             }
         }
-        ensure!(
-            self.kind == Kind::Group || self.camera.is_none(),
-            "camera requires a group"
-        );
+        ensure!(self.kind == Kind::Group || self.camera.is_none(), "camera requires a group");
+        if let Some(r) = &self.release {
+            ensure!(
+                self.ballistic.is_none()
+                    && self.follow.is_none()
+                    && self.motion_path.is_none()
+                    && self.x.targets().is_empty()
+                    && self.y.targets().is_empty()
+                    && pass.chain.last().is_none_or(|p| p.layout == Layout::Free),
+                "release requires independent x/y tracks in free layout without ballistic or routes"
+            );
+            r.flight(self, clock)?;
+            self.x.checked(clock.at(r.at), "release x", &SIGNED)?;
+            self.y.checked(clock.at(r.at), "release y", &SIGNED)?;
+        }
         self.check_dynamic(clock)?;
         if let Some(b) = &self.ballistic {
             b.validate(clock)?;
         }
+        if let Some(s) = &self.simulate {
+            s.validate(clock)?;
+        }
+        if let Some(b) = &self.body {
+            let free = pass.chain.last().is_none_or(|p| p.layout == Layout::Free);
+            b.validate(self, clock.at(0.), parent_duration, free)?;
+        }
         for (name, value) in [("anchor_x", self.anchor_x), ("anchor_y", self.anchor_y)] {
-            ensure!(
-                (0.0..=1.0).contains(&value),
-                "{name} must be between 0 and 1"
-            );
+            ensure!((0.0..=1.0).contains(&value), "{name} must be between 0 and 1");
         }
         for (name, value) in [("gap", self.gap), ("padding", self.padding)] {
             nonnegative(value, name)?;
-            ensure!(
-                value <= MAX_COORDINATE,
-                "{name} exceeds the coordinate limit"
-            );
+            ensure!(value <= MAX_COORDINATE, "{name} exceeds the coordinate limit");
         }
         self.fill.validate(clock).context("fill")?;
         if let Some(stroke) = &self.stroke {
@@ -1245,10 +1299,7 @@ impl Node {
         }
         if let Some(noise) = &self.texture {
             ensure!(
-                matches!(
-                    self.kind,
-                    Kind::Rectangle | Kind::Ellipse | Kind::Path | Kind::Curve
-                ),
+                matches!(self.kind, Kind::Rectangle | Kind::Ellipse | Kind::Path | Kind::Curve),
                 "texture requires a shape"
             );
             noise.validate()?;
@@ -1262,11 +1313,11 @@ impl Node {
             self.elements.is_empty() || self.kind == Kind::Svg,
             "elements requires an SVG node"
         );
-        crate::svg::validate(&self.elements, duration)?;
         ensure!(
-            self.deform.is_none() || self.kind == Kind::Path,
-            "deform requires a path"
+            self.rig.is_none() || matches!(self.kind, Kind::Svg | Kind::Group),
+            "rig requires an SVG or group node"
         );
+        crate::svg::validate(&self.elements, self.rig.as_deref(), duration)?;
         for d in self.deforms() {
             ensure!(
                 d.guide.is_some() || d.expressions().next().is_some(),
@@ -1274,6 +1325,7 @@ impl Node {
             );
             for e in d.expressions() {
                 e.validate_syntax()?;
+                e.scoped(&clock)?;
             }
         }
         ensure!(
@@ -1299,15 +1351,13 @@ impl Node {
         }
         if let Some(f) = &self.follow {
             not_blank(&f.target, "follow.target")?;
-            ensure!(
-                self.motion_path.is_none(),
-                "choose either follow or motion_path"
-            );
-            f.progress
-                .validate(duration, "follow.progress", &(0.0..=1.0))?;
+            ensure!(self.motion_path.is_none(), "choose either follow or motion_path");
+            f.progress.validate(duration, "follow.progress", &(0.0..=1.0))?;
         }
         crate::paths::validate(duration, &self.motion_path, &self.morph, &self.reveal)?;
-        for track in self.outer_tracks() {
+        // IK targets that read siblings resolve only while drawing.
+        let drawn = |t: &Track| matches!(t.1, "ik.x" | "ik.y") && !t.3.targets().is_empty();
+        for track in self.outer_tracks().filter(|t| !drawn(t)) {
             check_track(&track, clock)?;
         }
         match self.kind {
@@ -1315,7 +1365,10 @@ impl Node {
                 self.media_path(base)?;
             }
             Kind::Text => {
-                ensure!(self.text.is_some(), "missing text");
+                let text = self.text.as_ref().context("missing text")?;
+                if let Some(e) = &text.error {
+                    anyhow::bail!("text: {e}");
+                }
                 not_blank(&self.font, "font")?;
             }
             Kind::Path => {
@@ -1329,21 +1382,12 @@ impl Node {
         );
         // Preflight authored poses. Auto text metrics, animated parent sizes and
         // intermediate poses are checked with exact bounds after layout.
-        let fallback = if self.kind == Kind::Text {
-            (0., 0.)
-        } else {
-            available
-        };
+        let fallback = if self.kind == Kind::Text { (0., 0.) } else { available };
         let auto_anchor = (self.motion_path.is_some() || self.follow.is_some())
             && (self.width.is_none() || self.height.is_none());
         let mut moving_path = if self.kind == Kind::Path && auto_anchor {
             let path = self.local_path()?;
-            Some(crate::paths::Geometry::new(
-                path,
-                self.morph.as_ref(),
-                None,
-                1.,
-            )?)
+            Some(crate::paths::Geometry::new(path, self.morph.as_ref(), None, 1.)?)
         } else {
             None
         };
@@ -1377,8 +1421,7 @@ impl Node {
             let rect = self.anchor_box(size, path);
             let size = (rect.width(), rect.height());
             let scale = self.scale.sample(t).max(0.);
-            self.projection(t, scene.focal_distance, size, scale)
-                .map(|_| ())
+            self.projection(t, scene.focal_distance, size, scale).map(|_| ())
         };
         check(clock)?;
         let pose = [&self.tilt_x, &self.tilt_y, &self.z, &self.scale];
@@ -1403,12 +1446,16 @@ impl Node {
                 mask.guide().is_none() && mask.references().next().is_none(),
                 "mask root cannot follow a sibling"
             );
-            mask.validate(scene, base, clock, fixed, pass)
-                .context("mask")?;
+            mask.validate(scene, base, clock, fixed, pass).context("mask")?;
         }
         check_links(&self.children, self.camera.as_ref())?;
         let child_size = inner_size(fixed, self.padding);
+        let bones = self.rig.as_ref().map(|r| r.names()).unwrap_or_default();
         for (i, child) in self.children.iter().enumerate() {
+            if let Some(a) = &child.attach {
+                let life = child.duration.unwrap_or(duration - child.start);
+                a.validate(life, &bones).with_context(|| format!("children[{i}]"))?;
+            }
             child
                 .validate(scene, base, clock, child_size, pass)
                 .with_context(|| format!("children[{i}]"))?;

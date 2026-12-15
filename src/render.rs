@@ -42,6 +42,9 @@ pub(crate) struct Drawing<'a> {
 struct Layers {
     items: Vec<Layer>,
     order: Vec<usize>,
+    world: Option<Box<crate::rigid::World>>,
+    /// The parent group's solved rig, read by children that name a bone.
+    bones: std::collections::BTreeMap<String, sk::Matrix>,
 }
 
 struct Layer {
@@ -53,6 +56,7 @@ struct Layer {
     mask: Layers,
     route: Option<Route>,
     chain: Option<Box<crate::physics::Chain>>,
+    stepper: Option<crate::physics::Stepper>,
     texture: Option<sk::Shader>,
     field: Option<sk::ImageFilter>,
     content: Content,
@@ -64,14 +68,11 @@ enum Content {
     Text(Option<TextCache>),
     Image(sk::Image),
     Svg(crate::svg::Document),
-    Video {
-        path: PathBuf,
-        size: (u32, u32),
-        decoder: Option<Box<Decoder>>,
-    },
+    Video { path: PathBuf, size: (u32, u32), decoder: Option<Box<Decoder>> },
 }
 
 struct TextCache {
+    text: String,
     width: f32,
     size: f32,
     paragraph: Paragraph,
@@ -147,7 +148,7 @@ impl<'a> Drawing<'a> {
                     }
                     Kind::Rectangle | Kind::Ellipse | Kind::Curve => Content::Shape(None),
                     Kind::Image | Kind::Video | Kind::Svg
-                        if self.checking && node.deforms().next().is_none() =>
+                        if self.checking && !node.svg_geometry() =>
                     {
                         Content::Shape(None)
                     }
@@ -161,11 +162,7 @@ impl<'a> Drawing<'a> {
                             u64::from(w) * u64::from(h) <= u64::from(MAX_PIXELS),
                             "video too large at node {i}"
                         );
-                        Content::Video {
-                            path: node.media_path(base)?,
-                            size: (w, h),
-                            decoder: None,
-                        }
+                        Content::Video { path: node.media_path(base)?, size: (w, h), decoder: None }
                     }
                     Kind::Image => {
                         let path = node.media_path(base)?;
@@ -204,6 +201,7 @@ impl<'a> Drawing<'a> {
                     content,
                     route,
                     chain: None,
+                    stepper: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -214,7 +212,7 @@ impl<'a> Drawing<'a> {
             }
             order = order.into_iter().filter_map(|i| kept[i]).collect();
         }
-        Ok(Layers { items, order })
+        Ok(Layers { items, order, world: None, bones: Default::default() })
     }
     fn shot(&self, i: usize) -> Result<Layer> {
         let root = self.scene.shot(i, &self.base, false)?;
@@ -327,11 +325,7 @@ impl<'a> Renderer<'a> {
     /// Render one zero-based frame. The returned buffer is premultiplied RGBA8.
     pub fn frame(&mut self, index: u32) -> Result<&[u8]> {
         let s = self.drawing.scene;
-        ensure!(
-            index < s.frames(),
-            "frame {index} outside 0..{}",
-            s.frames()
-        );
+        ensure!(index < s.frames(), "frame {index} outside 0..{}", s.frames());
         let info = rgba_info(s.width, s.height, sk::AlphaType::Premul);
         self.pixels.resize(info.compute_min_byte_size(), 0);
 
@@ -339,9 +333,7 @@ impl<'a> Renderer<'a> {
         if let Some(metal) = &mut self.metal {
             let result = objc2::rc::autoreleasepool(|_| -> Result<()> {
                 let mut surface = metal.surface(&info)?;
-                self.drawing
-                    .draw(surface.canvas(), index)
-                    .context(crate::DrawError)?;
+                self.drawing.draw(surface.canvas(), index).context(crate::DrawError)?;
                 ensure!(
                     surface.read_pixels(&info, &mut self.pixels, info.min_row_bytes(), (0, 0)),
                     "read Metal pixels"
@@ -363,6 +355,7 @@ impl<'a> Renderer<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Frame<'a> {
     canvas: &'a Canvas,
     fonts: &'a FontCollection,
@@ -374,6 +367,7 @@ struct Frame<'a> {
 fn spatial(v: &crate::scene::Value, t: Sample, b: &Bounds, name: &str) -> Result<f32> {
     if let crate::scene::Value::Expression(e) = v {
         let x = e.evaluate(t, Some(b)) as f32;
+        e.scoped(&t)?;
         ensure!(
             crate::scene::property_range(name)?.contains(&x),
             "invalid spatial {name} at {}s",
@@ -382,11 +376,7 @@ fn spatial(v: &crate::scene::Value, t: Sample, b: &Bounds, name: &str) -> Result
         return Ok(x);
     }
     let x = v.sample(t);
-    Ok(if matches!(name, "width" | "height") {
-        x.max(0.)
-    } else {
-        x
-    })
+    Ok(if matches!(name, "width" | "height") { x.max(0.) } else { x })
 }
 impl Frame<'_> {
     fn draw(
@@ -398,12 +388,21 @@ impl Frame<'_> {
         camera: Option<&crate::scene::Camera>,
     ) -> Result<()> {
         let available = inner_size(size, parent.map_or(0., |p| p.padding));
-        let Layers {
-            items: layers,
-            order,
-        } = layers;
+        let Layers { items: layers, order, world, bones: skeleton } = layers;
+        if layers.iter().any(|l| l.node.body.is_some()) {
+            let tick = time.frame(120);
+            if world.as_ref().is_none_or(|w| w.tick > tick) {
+                let mut w = crate::rigid::World::new();
+                for (i, l) in layers.iter().enumerate().filter(|(_, l)| l.node.body.is_some()) {
+                    w.add(i, &l.node, time).with_context(|| l.label())?;
+                }
+                *world = Some(Box::new(w));
+            }
+            world.as_mut().unwrap().advance(tick, time, |i| &layers[i].node);
+        }
         let mut guides = HashMap::<usize, OnceCell<Measured>>::new();
         let mut poses = vec![None; layers.len()];
+        let mut skeletons = vec![std::collections::BTreeMap::new(); layers.len()];
         let mut items = Vec::new();
         for (layer, pose) in layers.iter_mut().zip(&mut poses) {
             let Some(t) = layer.node.local_sample(time) else {
@@ -417,7 +416,7 @@ impl Frame<'_> {
             }
             if !layer.overlay && n.guide().is_none() {
                 let (w, h) = self.measure(layer, available, t, None)?;
-                items.push((&layer.node, t, w, h));
+                items.push((&layer.node, layer.node.position_time(t), w, h));
             }
             *pose = Some((t, None, None));
         }
@@ -441,36 +440,58 @@ impl Frame<'_> {
             let layer = &mut layers[i];
             let n = &layer.node;
             let guide = layer.links.guide.and_then(|j| guides.get(&j)?.get());
+            let missing =
+                |(id, path): (&String, bool)| views.get(id).is_none_or(|v| path && v.2.is_none());
             if (layer.links.guide.is_some() && guide.is_none())
-                || layer.overlay
-                    && n.layer_references()
-                        .any(|(id, path)| views.get(id).is_none_or(|v| path && v.2.is_none()))
+                || layer.overlay && n.layer_references().any(missing)
+                || n.rig_references().any(missing)
             {
                 layer.release_video();
                 poses[i] = None;
                 continue;
             }
             let mut resolve = || -> Result<()> {
+                if let Some(s) = &layer.node.simulate {
+                    t.state = s.advance(*t, &views, &mut layer.stepper)?;
+                    layer.node.check_dynamic(*t)?;
+                }
                 let t = *t;
                 if rect.is_none() {
                     let (w, h) = self.measure(layer, available, t, Some(&views))?;
                     let n = &layer.node;
                     *rect = Some(Rect::from_xywh(
-                        spatial(&n.x, t, &views, "x")?,
-                        spatial(&n.y, t, &views, "y")?,
+                        spatial(&n.x, n.position_time(t), &views, "x")?,
+                        spatial(&n.y, n.position_time(t), &views, "y")?,
                         w,
                         h,
                     ));
                 }
                 let n = &layer.node;
                 layer.rotation = spatial(&n.rotation, t, &views, "rotation")?;
+                if let (Some(w), Some(r)) = (world.as_ref(), rect.as_mut())
+                    && let Some((x, y, angle)) = w.pose(i)?
+                {
+                    let (w, h) = (r.width(), r.height());
+                    *r = Rect::from_xywh(x - w * n.anchor_x, y - h * n.anchor_y, w, h);
+                    layer.rotation = angle;
+                }
                 if let (Some(link), Some(g)) = (&n.follow, guide) {
-                    *follow = Some(g.at(link.progress.unit_sample(t)?, link.orient)?);
+                    *follow = Some(g.at(link.progress.unit_sample(t)?.into(), link.orient)?);
                 }
                 // Following moves the anchor. Only curve.guide changes the sampled geometry.
                 layer.update_geometry(t, guide.filter(|_| n.follow.is_none()), Some(&views))
             };
             resolve().with_context(|| layer.label())?;
+            // Solve rigs in dependency order so siblings can read the bones with boneX.
+            let mut outward = sk::Matrix::default();
+            if let (Some(rig), Some(r)) = (&layer.node.rig, *rect) {
+                if let Content::Svg(dom) = &mut layer.content {
+                    outward = dom.user_space((r.width(), r.height()));
+                }
+                outward = self.matrix(layer, r, *t, *follow)? * outward;
+                let solved = rig.solve(*t, outward.invert(), Some(&views));
+                skeletons[i] = solved.with_context(|| layer.label())?;
+            }
             let n = &layer.node;
             let Some(r) = rect.filter(|r| !r.is_empty()) else {
                 continue;
@@ -488,15 +509,10 @@ impl Frame<'_> {
                 Content::Shape(g) => g.as_ref(),
                 _ => None,
             };
-            let path = geometry
-                .map(|g| g.full_path(*t).map(|p| p.with_transform(&m)))
-                .transpose()?;
+            let path =
+                geometry.map(|g| g.full_path(*t).map(|p| p.with_transform(&m))).transpose()?;
             if let (Some(slot), Some(path)) = (slot, &path) {
-                let resolution = self
-                    .canvas
-                    .local_to_device_as_3x3()
-                    .max_scale()
-                    .clamp(1., 1024.);
+                let resolution = self.canvas.local_to_device_as_3x3().max_scale().clamp(1., 1024.);
                 let measured = Measured::measure(path, resolution)
                     .with_context(|| format!("guide node {}", layer.source_index))?;
                 if !measured.is_empty() {
@@ -512,9 +528,9 @@ impl Frame<'_> {
                 let radius = n.radius.sample(*t).max(0.);
                 let bbox = match path {
                     Some(p) => p.compute_tight_bounds(),
-                    None if n.kind == Kind::Ellipse => sk::Path::oval(plane, None)
-                        .with_transform(&m)
-                        .compute_tight_bounds(),
+                    None if n.kind == Kind::Ellipse => {
+                        sk::Path::oval(plane, None).with_transform(&m).compute_tight_bounds()
+                    }
                     None if n.kind == Kind::Rectangle && radius > 0. => {
                         sk::Path::rrect(sk::RRect::new_rect_xy(plane, radius, radius), None)
                             .with_transform(&m)
@@ -522,11 +538,10 @@ impl Frame<'_> {
                     }
                     _ => m.map_rect(plane).0,
                 };
-                ensure!(
-                    anchor.is_finite() && bbox.is_finite(),
-                    "invalid bounds for {id}"
-                );
-                views.insert(id.to_owned(), (bbox, anchor, slot.and_then(OnceCell::get)));
+                ensure!(anchor.is_finite() && bbox.is_finite(), "invalid bounds for {id}");
+                let joints = n.rig.as_ref().map(|r| r.joints(&skeletons[i], outward));
+                let path = slot.and_then(OnceCell::get);
+                views.insert(id.to_owned(), (bbox, anchor, path, joints.unwrap_or_default()));
             }
         }
         let _guard = camera.map(|_| sk::canvas::AutoCanvasRestore::guard(self.canvas, true));
@@ -538,19 +553,42 @@ impl Frame<'_> {
                 .scale((c.zoom, c.zoom))
                 .translate((-r.center_x(), -r.center_y()));
         }
-        for (layer, pose) in layers.iter_mut().zip(poses) {
-            let Some((t, Some(rect), follow)) = pose else {
+        let mut sequence: Vec<usize> = (0..layers.len()).collect();
+        let rank = |i: &usize| poses[*i].map_or(0., |(t, ..)| layers[*i].node.order.sample(t));
+        sequence.sort_by(|a, b| rank(a).total_cmp(&rank(b)));
+        for i in sequence {
+            let layer = &mut layers[i];
+            let Some((t, Some(rect), follow)) = poses[i] else {
                 continue;
             };
+            let bones = std::mem::take(&mut skeletons[i]);
             // SVG paths depend on sibling geometry, but the SVG box stays in layout.
-            if let Content::Svg(dom) = &mut layer.content {
-                dom.deform(t, Some(&views)).with_context(|| layer.label())?;
+            match &mut layer.content {
+                Content::Svg(dom) => {
+                    dom.update(t, Some(&views), &bones).with_context(|| layer.label())?
+                }
+                Content::Group(children) => children.bones = bones,
+                _ => {}
             }
             if rect.is_empty() {
                 continue;
             }
             let saved = self.canvas.save();
-            let result = self.paint(layer, rect, t, follow);
+            if let Some(a) = &layer.node.attach {
+                let bone = skeleton.get(&a.bone);
+                let bone =
+                    *bone.with_context(|| format!("{}: unknown bone {}", layer.label(), a.bone))?;
+                let n = &layer.node;
+                let plane = n.anchor_box((rect.width(), rect.height()), layer.shape_bounds());
+                let at = (
+                    plane.left + plane.width() * n.anchor_x,
+                    plane.top + plane.height() * n.anchor_y,
+                );
+                let pivot = self.matrix(layer, rect, t, follow)?.map_point(at);
+                let delta = a.delta(t, bone, sk::Matrix::default(), pivot, pivot);
+                self.canvas.concat(&delta.with_context(|| layer.label())?);
+            }
+            let result = self.paint(layer, rect, t, follow, &views);
             self.canvas.restore_to_count(saved);
             result.with_context(|| format!("{} at {:.4}s", layer.label(), t.seconds))?;
         }
@@ -569,16 +607,14 @@ impl Frame<'_> {
             let axis = |v: &Option<crate::scene::Value>, default, name| {
                 v.as_ref().map_or(Ok(default), |v| spatial(v, t, b, name))
             };
-            (
-                axis(&n.width, available.0, "width")?,
-                axis(&n.height, available.1, "height")?,
-            )
+            (axis(&n.width, available.0, "width")?, axis(&n.height, available.1, "height")?)
         } else {
             n.size_with(available, |v| v.sample(t))
         };
         if let Content::Text(cache) = &mut layer.content {
             let size = n.font_size.sample(t).max(0.01);
-            let paragraph = paragraph(cache, n, self.fonts, w, size, n.fill.sample(t)?);
+            let text = n.text.as_ref().map(|s| s.at(t)).transpose()?.unwrap_or_default();
+            let paragraph = paragraph(cache, n, &text, self.fonts, w, size, n.fill.sample(t)?);
             if n.width.is_none() {
                 w = paragraph.longest_line().ceil().min(w);
             }
@@ -612,15 +648,14 @@ impl Frame<'_> {
         let c = self.canvas;
         let (w, h) = (rect.width(), rect.height());
         c.translate((rect.left, rect.top));
-        if let Some(b) = &n.ballistic {
-            c.translate(b.offset(t)?);
+        if n.ballistic.is_some() || n.release.is_some() {
+            c.translate(n.displacement_at(t)?);
         }
         let mut opacity = n.opacity.sample(t).clamp(0., 1.);
         let mut wipe = 1_f32;
-        for (transition, elapsed, sign) in [
-            (&n.enter, t.seconds, 1.),
-            (&n.exit, t.duration - t.seconds, -1.),
-        ] {
+        for (transition, elapsed, sign) in
+            [(&n.enter, t.seconds, 1.), (&n.exit, t.duration - t.seconds, -1.)]
+        {
             if let Some(tr) = transition {
                 let fraction = (elapsed / tr.duration).clamp(0., 1.) as f32;
                 let offset = sign * (1. - fraction);
@@ -642,10 +677,7 @@ impl Frame<'_> {
         if scale == 0. || (!measuring && !self.checking && opacity == 0.) {
             return Ok((0., wipe, None));
         }
-        let path = match &layer.content {
-            Content::Shape(Some(path)) => Some(path.bounds()),
-            _ => None,
-        };
+        let path = layer.shape_bounds();
         let plane = n.anchor_box((w, h), path);
         let ax = plane.left + n.anchor_x * plane.width();
         let ay = plane.top + n.anchor_y * plane.height();
@@ -678,6 +710,7 @@ impl Frame<'_> {
         rect: Rect,
         t: Sample,
         follow: Option<(sk::Point, f32)>,
+        views: &Bounds,
     ) -> Result<()> {
         let (opacity, wipe, path) = self.place(layer, rect, t, follow, false)?;
         if opacity == 0. && (!self.checking || layer.node.scale.sample(t) <= 0.) {
@@ -686,6 +719,14 @@ impl Frame<'_> {
         let n = &layer.node;
         let c = self.canvas;
         let (w, h) = (rect.width(), rect.height());
+        // A path bends its own outline. Other nodes bend their finished picture.
+        let warp = n.deform.as_deref().filter(|_| n.kind != Kind::Path);
+        if let Some(d) = warp {
+            if !d.ready(Some(views)) {
+                return Ok(());
+            }
+            d.map(t, Rect::from_wh(w, h), Some(views), sk::Point::default())?;
+        }
         if self.checking {
             if let Content::Group(children) = &mut layer.content {
                 self.draw(children, Some(n), (w, h), t, n.camera.as_ref())?;
@@ -748,9 +789,13 @@ impl Frame<'_> {
                 c.save_layer(&rec);
             }
         }
+        let mut recorder = sk::PictureRecorder::new();
+        let outer = c;
+        let c = if warp.is_some() { recorder.begin_recording(bounds, false) } else { c };
+        let inner = Frame { canvas: c, ..*self };
         match &mut layer.content {
             Content::Group(children) => {
-                self.draw(children, Some(n), (w, h), t, n.camera.as_ref())?
+                inner.draw(children, Some(n), (w, h), t, n.camera.as_ref())?
             }
             Content::Shape(path) => {
                 let sampled = path.as_ref().map(|path| path.sample(t)).transpose()?;
@@ -760,12 +805,8 @@ impl Frame<'_> {
             Content::Text(Some(text)) => text.paragraph.paint(c, (0., 0.)),
             Content::Text(None) => {}
             Content::Image(image) => draw_image(c, image, bounds),
-            Content::Svg(dom) => dom.draw(c, (w, h), t)?,
-            Content::Video {
-                path,
-                decoder,
-                size,
-            } => {
+            Content::Svg(dom) => dom.draw(c, (w, h)),
+            Content::Video { path, decoder, size } => {
                 let (dw, dh) = *size;
                 if decoder.is_none() {
                     *decoder = Some(Box::new(Decoder::new(path, n.trim, dw, dh, self.fps)?));
@@ -779,6 +820,31 @@ impl Frame<'_> {
                 draw_image(c, &image, bounds);
             }
         }
+        let c = outer;
+        if let Some(d) = warp {
+            // Stretch the recorded picture over a grid whose corners follow the formula.
+            const N: usize = 32;
+            let picture = recorder.finish_recording_as_picture(None).context("deform picture")?;
+            let (mut from, mut to, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+            for j in 0..=N {
+                for i in 0..=N {
+                    let p = sk::Point::new(w * i as f32 / N as f32, h * j as f32 / N as f32);
+                    to.push(d.map(t, bounds, Some(views), p)?);
+                    from.push(p);
+                    if i < N && j < N {
+                        let a = (j * (N + 1) + i) as u16;
+                        let b = a + N as u16 + 1;
+                        indices.extend([a, a + 1, b, a + 1, b + 1, b]);
+                    }
+                }
+            }
+            let mut paint = Paint::default();
+            paint.set_shader(picture.to_shader(None, sk::FilterMode::Linear, None, &bounds));
+            let white = vec![Color::WHITE; to.len()];
+            let mode = sk::vertices::VertexMode::Triangles;
+            let grid = sk::Vertices::new_copy(mode, &to, &from, &white, Some(&indices));
+            c.draw_vertices(&grid, sk::BlendMode::Modulate, &paint);
+        }
         if !layer.mask.items.is_empty() {
             let mut alpha = Paint::default();
             alpha.set_blend_mode(sk::BlendMode::DstIn);
@@ -791,6 +857,12 @@ impl Frame<'_> {
 }
 
 impl Layer {
+    fn shape_bounds(&self) -> Option<Rect> {
+        match &self.content {
+            Content::Shape(Some(path)) => Some(path.bounds()),
+            _ => None,
+        }
+    }
     fn label(&self) -> String {
         let id = self.node.id.as_deref().unwrap_or("unnamed");
         format!("node {} ({id})", self.source_index)
@@ -801,7 +873,9 @@ impl Layer {
         guide: Option<&Measured>,
         views: Option<&Bounds>,
     ) -> Result<()> {
-        if let (Content::Shape(Some(p)), Some(d)) = (&mut self.content, &self.node.deform) {
+        if let (Content::Shape(Some(p)), Some(d)) = (&mut self.content, &self.node.deform)
+            && self.node.kind == Kind::Path
+        {
             p.deform(t, d, views)?;
         }
         if let Some(curve) = &self.node.curve
@@ -836,35 +910,25 @@ fn draw_image(c: &Canvas, image: &sk::Image, bounds: Rect) {
 fn paragraph<'a>(
     cache: &'a mut Option<TextCache>,
     n: &Node,
+    text: &str,
     fonts: &FontCollection,
     width: f32,
     size: f32,
     color: Color,
 ) -> &'a Paragraph {
-    if cache
-        .as_ref()
-        .is_none_or(|entry| entry.width != width || entry.size != size || entry.color != color)
-    {
+    if cache.as_ref().is_none_or(|entry| {
+        entry.width != width || entry.size != size || entry.color != color || entry.text != text
+    }) {
         let mut style = TextStyle::new();
-        style
-            .set_font_families(&[n.font.as_str()])
-            .set_font_size(size)
-            .set_color(color);
+        style.set_font_families(&[n.font.as_str()]).set_font_size(size).set_color(color);
         if n.bold {
             style.set_font_style(sk::FontStyle::bold());
         }
         let mut builder = ParagraphBuilder::new(&ParagraphStyle::new(), fonts.clone());
-        builder
-            .push_style(&style)
-            .add_text(n.text.as_deref().unwrap_or_default());
+        builder.push_style(&style).add_text(text);
         let mut paragraph = builder.build();
         paragraph.layout(width);
-        *cache = Some(TextCache {
-            width,
-            size,
-            paragraph,
-            color,
-        });
+        *cache = Some(TextCache { text: text.into(), width, size, paragraph, color });
     }
     &cache.as_ref().unwrap().paragraph
 }
@@ -881,14 +945,10 @@ fn shape(
     let mut paint = Paint::default();
     paint.set_anti_alias(true).set_color(n.fill.sample(t)?);
     if let Some(g) = &n.gradient {
-        paint
-            .set_color(Color::WHITE)
-            .set_shader(g.shader(bounds, t)?);
+        paint.set_color(Color::WHITE).set_shader(g.shader(bounds, t)?);
     }
     if let Some(texture) = texture {
-        let base = paint
-            .shader()
-            .unwrap_or_else(|| sk::shaders::color(paint.color()));
+        let base = paint.shader().unwrap_or_else(|| sk::shaders::color(paint.color()));
         paint.set_color(Color::WHITE).set_shader(sk::shaders::blend(
             sk::BlendMode::DstIn,
             base,
