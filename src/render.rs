@@ -42,6 +42,7 @@ pub(crate) struct Drawing<'a> {
 struct Layers {
     items: Vec<Layer>,
     order: Vec<usize>,
+    world: Option<Box<crate::rigid::World>>,
 }
 
 struct Layer {
@@ -209,7 +210,7 @@ impl<'a> Drawing<'a> {
             }
             order = order.into_iter().filter_map(|i| kept[i]).collect();
         }
-        Ok(Layers { items, order })
+        Ok(Layers { items, order, world: None })
     }
     fn shot(&self, i: usize) -> Result<Layer> {
         let root = self.scene.shot(i, &self.base, false)?;
@@ -384,7 +385,18 @@ impl Frame<'_> {
         camera: Option<&crate::scene::Camera>,
     ) -> Result<()> {
         let available = inner_size(size, parent.map_or(0., |p| p.padding));
-        let Layers { items: layers, order } = layers;
+        let Layers { items: layers, order, world } = layers;
+        if layers.iter().any(|l| l.node.body.is_some()) {
+            let tick = time.frame(120);
+            if world.as_ref().is_none_or(|w| w.tick > tick) {
+                let mut w = crate::rigid::World::new();
+                for (i, l) in layers.iter().enumerate().filter(|(_, l)| l.node.body.is_some()) {
+                    w.add(i, &l.node, time).with_context(|| l.label())?;
+                }
+                *world = Some(Box::new(w));
+            }
+            world.as_mut().unwrap().advance(tick, time, |i| &layers[i].node);
+        }
         let mut guides = HashMap::<usize, OnceCell<Measured>>::new();
         let mut poses = vec![None; layers.len()];
         let mut items = Vec::new();
@@ -451,6 +463,13 @@ impl Frame<'_> {
                 }
                 let n = &layer.node;
                 layer.rotation = spatial(&n.rotation, t, &views, "rotation")?;
+                if let (Some(w), Some(r)) = (world.as_ref(), rect.as_mut())
+                    && let Some((x, y, angle)) = w.pose(i)?
+                {
+                    let (w, h) = (r.width(), r.height());
+                    *r = Rect::from_xywh(x - w * n.anchor_x, y - h * n.anchor_y, w, h);
+                    layer.rotation = angle;
+                }
                 if let (Some(link), Some(g)) = (&n.follow, guide) {
                     *follow = Some(g.at(link.progress.unit_sample(t)?, link.orient)?);
                 }

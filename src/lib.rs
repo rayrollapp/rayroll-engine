@@ -9,6 +9,7 @@ pub mod paint;
 pub mod paths;
 pub mod physics;
 mod render;
+pub mod rigid;
 pub mod scene;
 pub mod svg;
 mod validation;

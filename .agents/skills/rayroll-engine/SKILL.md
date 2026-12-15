@@ -26,6 +26,7 @@ Work from the repository root. Read the [math reference](references/math.md) for
 | Hand-scheduled landings | `on_impact` with `ballistic` or `release` for a fixed horizontal boundary |
 | Squash timed by hand at each bounce | `bounceTime` under `ballistic.floor`, applied to `width` and `height` |
 | Motion that depends on the previous frame, such as particles bouncing off a drawn shape | `simulate` with named `state` and per-tick `step` rules that query still sibling paths |
+| Hand-animated falls, stacks and collisions between solid objects | Sibling `body` nodes with fixed paths as walls and floors, as in [rigid bodies](references/math.md#rigid-bodies) |
 | Separate nodes per letter or word | `split` on a text node inside a row group |
 | Retyped numbers, counters and chart labels | `{=expr:N}` text placeholders with `nth(i,...)` for data |
 | Hand-keyed foot plants and rope ends | A staircase step function, path readers and ropes pinned to library functions of time, as in the [walk](references/math.md#two-bone-motion) and [kite](references/math.md#rope-and-taper) examples |

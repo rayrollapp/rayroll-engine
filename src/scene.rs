@@ -71,7 +71,7 @@ fn black() -> ColorTrack {
 fn white() -> ColorTrack {
     ColorTrack::Solid(Ink::Rgba(skia_safe::Color::WHITE))
 }
-fn center() -> f32 {
+pub(crate) fn center() -> f32 {
     0.5
 }
 fn one() -> Value {
@@ -209,6 +209,8 @@ pub struct Node {
     /// The anchor follows this route relative to the layout origin. Unsized paths use their own bounds.
     pub motion_path: Option<crate::paths::MotionPath>,
     pub ballistic: Option<Box<crate::physics::Ballistic>>,
+    /// A rigid body among its siblings. Bodies collide with each other and with fixed paths.
+    pub body: Option<Box<crate::rigid::Body>>,
     /// Free-layout state stepped from the previous tick. Siblings it reads must hold still.
     pub simulate: Option<Box<crate::physics::Simulate>>,
     /// Free-layout x/y tracks only. Other tracks and children keep their clocks.
@@ -955,7 +957,7 @@ impl Node {
             .chain(self.deform.iter().flat_map(|d| d.references()))
     }
     pub(crate) fn overlay(&self) -> bool {
-        self.simulate.is_some() || self.layer_references().next().is_some()
+        self.simulate.is_some() || self.body.is_some() || self.layer_references().next().is_some()
     }
 
     pub(crate) fn tilted(&self) -> bool {
@@ -1254,6 +1256,10 @@ impl Node {
         }
         if let Some(s) = &self.simulate {
             s.validate(clock)?;
+        }
+        if let Some(b) = &self.body {
+            let free = pass.chain.last().is_none_or(|p| p.layout == Layout::Free);
+            b.validate(self, clock.at(0.), parent_duration, free)?;
         }
         for (name, value) in [("anchor_x", self.anchor_x), ("anchor_y", self.anchor_y)] {
             ensure!((0.0..=1.0).contains(&value), "{name} must be between 0 and 1");

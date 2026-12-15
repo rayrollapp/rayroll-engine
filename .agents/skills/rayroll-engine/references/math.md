@@ -213,6 +213,25 @@ Rules can query sibling paths with `nearestU`, `distanceToPath`, `pointX`, `poin
 ]}
 ```
 
+## Rigid bodies
+
+Use `body` when solid objects should fall, stack, roll and push each other. Rapier steps the bodies of each group together at 120 Hz with gravity of 900 pixels/s² downward. Only siblings collide, so bodies in different groups pass through each other. A component is a group, so put `body` on the `use` node, not inside the component. A frame renders alone by replaying from tick zero, so keep clips at or under 120 seconds.
+
+A body reads `x`, `y`, `width`, `height`, `rotation`, `scale` and `radius` once, when it starts. Give it a width and a height and keep those fields still. They may use `index`, `vars` and `random`, but not time or siblings. The body then moves its anchor point and rotation. It appears at its `start` with its starting velocity and stops colliding at its end. Use free layout. A body cannot combine with `ballistic`, `release`, `motion_path`, `follow` or `simulate`.
+
+Rectangles, images, text and groups collide as boxes. A rectangle `radius` rounds the box. Ellipses and `ball: true` collide as circles and need equal width and height. A path must be `fixed` and collides along its outline from both sides, without `morph`, `reveal` or `deform`. A fixed body with animated `x`, `y` or `rotation` follows its tracks and pushes moving bodies.
+
+`bounce` (default 0.5) and `friction` (default 0.5) of a contact are the averages of the two bodies. `density` sets relative mass and `gravity` scales gravity per body. `velocity` in pixels/s and `spin` in clockwise degrees/s are read when the body starts. `drag` and `rolling` are linear and angular damping rates per second. They act in the air too, and `rolling` is not true rolling resistance. Boxes that land flat with a high `bounce` can start to spin. Joints are not available yet.
+
+```json
+{"width":320,"height":240,"fps":30,"duration":4,"background":"#101820","nodes":[
+ {"kind":"path","path":"M20 60 L20 200 Q160 250 300 200 L300 60","stroke":"#C9D6DF","stroke_width":3,"fill":"#00000000","width":320,"height":240,"body":{"fixed":true,"friction":0.7}},
+ {"kind":"rectangle","x":[{"time":0,"value":40},{"time":2,"value":140,"easing":"ease_in_out"},{"time":4,"value":40}],"y":176,"width":14,"height":30,"fill":"#E26C58","body":{"fixed":true}},
+ {"kind":"rectangle","repeat":6,"x":"=150+index*18","y":"=40-index*24","width":16,"height":16,"radius":3,"rotation":"=random(index,-30,30)","fill":"#40DDB0","body":{"bounce":0.1}},
+ {"kind":"ellipse","x":200,"y":10,"width":24,"height":24,"fill":"#FFD166","start":1,"body":{"velocity":[-120,0],"spin":"=0-200","rolling":0.5}}
+]}
+```
+
 ## Rope and taper
 
 Use an independent open curve with 2–64 distinct consecutive samples and a clip up to 120 seconds. Initial positions define rest lengths. The first pin follows the curve expression at `u=0`. `pin_end:true` also pins `u=1`. Acceleration is a constant pair, damping is velocity loss in [0,1] per 1/120 second, and adaptive sampling is unavailable. You can animate a pin with local time. Pin formulas cannot reference siblings. Share motion through a library function when a moving object and a rope need the same driver.
