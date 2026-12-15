@@ -741,3 +741,107 @@ fn prefer_shapes_longer_chains_toward_the_preferred_pose() {
         last = e;
     }
 }
+
+#[test]
+fn native_children_attach_with_weight_point_and_orientation() {
+    for (attach, center, off) in [
+        (json!({"bone":"arm"}), (32, 44), (44, 32)),
+        (json!({"bone":"arm","weight":0.5}), (38, 38), (44, 32)),
+        (
+            json!({"bone":"arm","weight":[{"time":0,"value":1},{"time":0.5,"value":0}]}),
+            (44, 32),
+            (32, 44),
+        ),
+        (json!({"bone":"arm","orient":false,"at":[32,26]}), (38, 32), (44, 32)),
+    ] {
+        let scene = common::scene(
+            json!([{"kind":"group","rig":{"bones":[{"name":"arm","pivot":[32,32],"rotation":90}]},
+                "children":[{"kind":"rectangle","x":39,"y":30,"width":10,"height":4,
+                    "fill":"#ffffff","attach":attach}]}]),
+            64,
+            10,
+            1.,
+        );
+        let dir = common::scratch("attach");
+        scene.validate_frames(&dir.0).unwrap();
+        let mut r = Renderer::new(&scene, &dir.0).unwrap();
+        let p = r.frame(5).unwrap();
+        assert_eq!(pixel(p, center.0, center.1), [255; 3], "{attach}");
+        assert_eq!(pixel(p, off.0, off.1), [0; 3], "{attach}");
+        if attach.get("orient").is_some() {
+            // Position only: the bar stays horizontal.
+            assert_eq!(pixel(p, center.0 + 4, center.1), [255; 3]);
+            assert_eq!(pixel(p, center.0, center.1 + 4), [0; 3]);
+        }
+    }
+}
+
+#[test]
+fn formulas_and_ik_targets_read_a_sibling_bone() {
+    let father = json!({"kind":"group","id":"father",
+        "rig":{"bones":[{"name":"arm","pivot":[10,30],
+            "rotation":[{"time":0,"value":0},{"time":1,"value":-20}]},
+            {"name":"hand","parent":"arm","pivot":[25,30]}]}});
+    let son = json!({"kind":"group","id":"son",
+        "rig":{"bones":[{"name":"u","pivot":[40,48]},{"name":"l","parent":"u","pivot":[40,33]}],
+            "ik":[{"root":"u","bone":"l","tip":[40,18],"outer":true,"strict":true,
+                "x":"=boneX(father, hand)","y":"=boneY(father, hand)"}]},
+        "children":[{"kind":"ellipse","x":38,"y":16,"width":4,"height":4,"fill":"#00ff00",
+            "attach":{"bone":"l"}}]});
+    let prop = json!({"kind":"ellipse","width":4,"height":4,"fill":"#ff0000",
+        "x":"=boneX(father,hand,35,30)-2","y":"=boneY(father,hand,35,30)-2"});
+    // Readers come first in the list. Dependency order still solves the father first.
+    let scene = common::scene(json!([prop, son.clone(), father.clone()]), 64, 10, 1.);
+    let dir = common::scratch("bones");
+    scene.validate_frames(&dir.0).unwrap();
+    let mut r = Renderer::new(&scene, &dir.0).unwrap();
+    for (frame, hand, tip) in
+        [(5, (24, 27), (34, 25)), (0, (24, 29), (34, 29)), (5, (24, 27), (34, 25))]
+    {
+        let p = r.frame(frame).unwrap();
+        assert_eq!(pixel(p, hand.0, hand.1), [0, 255, 0], "frame {frame}");
+        assert_eq!(pixel(p, tip.0, tip.1), [255, 0, 0], "frame {frame}");
+    }
+    let mut looped = father;
+    looped["rig"]["ik"] = json!([{"root":"arm","bone":"hand","tip":[35,30],"outer":true,
+        "x":"=boneX(son,l)","y":20}]);
+    let scene = common::scene(json!([son, looped]), 64, 10, 1.);
+    let error = format!("{:#}", scene.validate(&dir.0).unwrap_err());
+    assert!(error.contains("spatial dependency cycle"), "{error}");
+}
+
+#[test]
+fn relative_order_slots_an_element_between_chosen_layers() {
+    let body = r##"<rect id="floor" x="0" y="40" width="64" height="24" fill="#ffffff"/>
+        <rect id="arm" x="4" y="22" width="56" height="22" fill="#ff0000"/>
+        <g id="body"><rect id="torso" x="10" y="10" width="20" height="24" fill="#0000ff"/>
+        <rect id="belt" x="10" y="26" width="20" height="4" fill="#ffff00"/></g>
+        <rect id="head" x="40" y="14" width="16" height="16" fill="#00ff00"/>"##;
+    let up = json!([{"time":0,"value":0,"easing":"step"},{"time":0.3,"value":1,"easing":"step"},
+        {"time":0.6,"value":-1}]);
+    let (dir, scene) = fixture(body, json!([{"target":"#arm","order":up,"relative_to":"#torso"}]));
+    scene.validate_frames(&dir.0).unwrap();
+    let mut r = Renderer::new(&scene, &dir.0).unwrap();
+    let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+    for (frame, torso) in [(0, blue), (4, red), (8, blue), (4, red), (0, blue)] {
+        let p = r.frame(frame).unwrap();
+        assert_eq!(pixel(p, 20, 32), torso, "torso frame {frame}");
+        // The belt and head stay above the arm, and the floor below it, in every slot.
+        assert_eq!(pixel(p, 20, 28), [255, 255, 0], "belt frame {frame}");
+        assert_eq!(pixel(p, 48, 26), [0, 255, 0], "head frame {frame}");
+        assert_eq!(pixel(p, 34, 42), red, "floor frame {frame}");
+        assert_eq!(pixel(p, 34, 24), red, "arm frame {frame}");
+        assert_eq!(pixel(p, 20, 12), blue, "torso top frame {frame}");
+    }
+    for (part, error) in [
+        (json!({"target":"#arm","relative_to":"#torso"}), "requires order"),
+        (json!({"target":"#arm","order":1,"relative_to":"#arm"}), "another literal"),
+    ] {
+        let (dir, scene) = fixture(body, json!([part]));
+        let e = format!("{:#}", scene.validate(&dir.0).unwrap_err());
+        assert!(e.contains(error), "{e}");
+    }
+    let (dir, scene) = fixture(body, json!([{"target":"#torso","order":1,"relative_to":"#body"}]));
+    let e = format!("{:#}", Renderer::new(&scene, &dir.0).err().unwrap());
+    assert!(e.contains("relative_to must lie outside the target"), "{e}");
+}
