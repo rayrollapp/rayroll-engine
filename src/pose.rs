@@ -27,6 +27,17 @@ struct PoseLayer {
 }
 
 impl Poses {
+    pub(crate) fn varies(&self) -> bool {
+        self.layers.iter().any(|l| {
+            l.start > 0.
+                || l.weight.varies()
+                || self
+                    .clips
+                    .get(&l.clip)
+                    .is_some_and(|clip| clip.values().flatten().any(Value::varies))
+        })
+    }
+
     pub(crate) fn validate(&self, duration: f64, bones: &BTreeSet<String>) -> Result<()> {
         for (name, clip) in &self.clips {
             crate::validation::not_blank(name, "clip")?;

@@ -113,7 +113,7 @@ impl<'a> Drawing<'a> {
         images: &mut HashMap<PathBuf, sk::Image>,
         prune: bool,
     ) -> Result<Layers> {
-        let (mut order, links) = crate::scene::check_links(&nodes, None)?;
+        let (mut order, links) = crate::scene::check_links(&nodes, None, None)?;
         let base = &self.base;
         let fonts = &self.manager;
         let canvas_size = (self.scene.width, self.scene.height);
@@ -410,7 +410,9 @@ impl Frame<'_> {
                 continue;
             };
             let n = &layer.node;
-            n.check_dynamic(t).with_context(|| layer.label())?;
+            if n.simulate.is_none() {
+                n.check_dynamic(t).with_context(|| layer.label())?;
+            }
             for &source in layer.links.paths.iter().chain(&layer.links.guide) {
                 guides.entry(source).or_default();
             }

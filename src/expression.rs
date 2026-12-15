@@ -260,7 +260,7 @@ impl Expression {
 
     /// Whether the value can change between frames of one node.
     pub(crate) fn timed(&self) -> bool {
-        self.2 && self.targets().is_empty()
+        self.2
     }
 
     /// Explain a value that needs a floor contact outside its scope.

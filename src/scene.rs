@@ -558,9 +558,18 @@ impl Value {
     /// Whether validity can change between frames of one node.
     pub(crate) fn timed(&self) -> bool {
         match self {
-            Self::Expression(e) => e.timed(),
+            Self::Expression(e) => e.timed() && e.targets().is_empty(),
             Self::Spring(_) => true,
             _ => false,
+        }
+    }
+
+    pub(crate) fn varies(&self) -> bool {
+        match self {
+            Self::Expression(e) => e.timed(),
+            Self::Keyframes(k) => k.windows(2).any(|p| p[0].value != p[1].value),
+            Self::Spring(s) => s.from != s.to || s.spring.velocity != 0.,
+            Self::Constant(_) => false,
         }
     }
 
@@ -783,7 +792,7 @@ impl Scene {
         self.validate_nodes(base, frames, &self.nodes)
     }
     pub(crate) fn validate_nodes(&self, base: &Path, frames: bool, nodes: &[Node]) -> Result<()> {
-        check_links(nodes, self.camera.as_ref())?;
+        check_links(nodes, self.camera.as_ref(), None)?;
         ensure!(nodes.iter().all(|n| n.attach.is_none()), "attach requires a parent group rig");
         let mut pass = Pass { ids: HashSet::new(), chain: Vec::new(), frames };
         let size = (self.width as f32, self.height as f32);
@@ -826,6 +835,7 @@ pub(crate) struct Links {
 pub(crate) fn check_links(
     nodes: &[Node],
     camera: Option<&Camera>,
+    parent: Option<(&[&Node], f64)>,
 ) -> Result<(Vec<usize>, Vec<Links>)> {
     let mut links = vec![Links::default(); nodes.len()];
     if let Some(c) = camera {
@@ -861,6 +871,7 @@ pub(crate) fn check_links(
         lookup(&c.follow, false)?;
     }
     let mut deps = vec![vec![]; nodes.len()];
+    let mut stationary = Vec::new();
     for (i, n) in nodes.iter().enumerate() {
         let mut read = |id: &str, path: bool| -> Result<usize> {
             let j = lookup(id, path)?;
@@ -872,6 +883,11 @@ pub(crate) fn check_links(
         };
         for (id, path) in n.layer_references().chain(n.rig_references()) {
             deps[i].push(read(id, path)?);
+        }
+        if let Some(s) = &n.simulate {
+            for (id, path) in s.step.values().flat_map(Value::targets) {
+                stationary.push(lookup(id, *path)?);
+            }
         }
         // SVG elements deform at paint time, independently of their enclosing box.
         for d in n.elements.iter().filter_map(|e| e.deform.as_ref()) {
@@ -893,6 +909,38 @@ pub(crate) fn check_links(
         }
     }
 
+    // A step replays against one snapshot, including indirect inputs such as a guide.
+    // A static node can also move when it inherits an animated size or its row reflows.
+    let (ancestors, duration) = parent.unwrap_or_default();
+    let size_changes = |axis: fn(&Node) -> &Option<Value>| {
+        ancestors
+            .iter()
+            .rev()
+            .find_map(|p| axis(p).as_ref())
+            .is_some_and(|v| v.varies() || !v.targets().is_empty())
+    };
+    let (width, height) = (size_changes(|p| &p.width), size_changes(|p| &p.height));
+    let reflows = !stationary.is_empty()
+        && ancestors.last().is_some_and(|p| p.layout != Layout::Free)
+        && (width
+            || height
+            || nodes.iter().any(|n| {
+                n.in_flow()
+                    && (n.start > 0. || n.duration.is_some_and(|d| d < duration) || n.resizes())
+            }));
+    let mut seen = HashSet::new();
+    while let Some(i) = stationary.pop() {
+        if seen.insert(i) {
+            let n = &nodes[i];
+            let inherited = width && n.width.is_none() || height && n.height.is_none();
+            ensure!(
+                !(n.moving() || inherited || reflows && n.in_flow()),
+                "simulate.step requires stationary siblings, node {i} ({}) can move",
+                n.local_id().unwrap_or("?")
+            );
+            stationary.extend(&deps[i]);
+        }
+    }
     // Walk iteratively so long chains don't consume the call stack.
     let mut state = vec![0; nodes.len()];
     let mut stack = vec![];
@@ -942,6 +990,36 @@ pub(crate) fn inner_size((w, h): (f32, f32), padding: f32) -> (f32, f32) {
 }
 
 impl Node {
+    fn in_flow(&self) -> bool {
+        !self.overlay() && self.guide().is_none()
+    }
+    fn resizes(&self) -> bool {
+        let auto_text = self.kind == Kind::Text && (self.width.is_none() || self.height.is_none());
+        self.width.iter().chain(&self.height).any(Value::varies)
+            || auto_text
+                && (self.font_size.varies()
+                    || self.text.iter().any(|t| t.parts.iter().any(|p| p.1.varies())))
+    }
+
+    // Step rules read the full geometry, independent of paint, opacity or reveal.
+    fn moving(&self) -> bool {
+        let pose =
+            [&self.x, &self.y, &self.rotation, &self.scale, &self.tilt_x, &self.tilt_y, &self.z];
+        let slide = |t: &Transition| !matches!(t.kind, Effect::Fade | Effect::Wipe);
+        pose.into_iter().any(Value::varies)
+            || self.resizes()
+            || self.kind == Kind::Rectangle && self.radius.varies()
+            || self.enter.iter().chain(&self.exit).any(slide)
+            || crate::paths::tracks("", &self.motion_path, &self.morph, &None).any(|t| t.3.varies())
+            || self.follow.as_ref().is_some_and(|f| f.progress.varies())
+            || self.curve.as_ref().is_some_and(|c| c.timed() || c.rope.is_some())
+            || self.deform.iter().any(|d| d.expressions().any(Expression::timed))
+            || self.body.as_ref().is_some_and(|b| !b.fixed)
+            || self.ballistic.is_some()
+            || self.release.is_some()
+            || self.rig.iter().any(|r| r.poses.varies() || r.tracks().any(|t| t.3.varies()))
+    }
+
     pub(crate) fn local_id(&self) -> Option<&str> {
         self.id.as_deref()?.get(self.id_prefix..)
     }
@@ -1025,6 +1103,14 @@ impl Node {
         if let Some(g) = &self.gradient {
             g.angle.checked(t, "gradient angle", UNBOUNDED)?;
         }
+        if self.simulate.is_some() {
+            for track in self.outer_tracks().filter(|v| v.3.timed()) {
+                check_track(&track, t)?;
+            }
+            for (name, color) in self.timed_colors() {
+                color.sample(t).context(name)?;
+            }
+        }
         Ok(())
     }
 
@@ -1061,11 +1147,9 @@ impl Node {
 
     // Nested clocks share the floor contact of the nearest ballistic node.
     fn contact(&self, mut t: Sample) -> Sample {
+        t.state = [f64::NAN; 8];
         let own = self.ballistic.as_ref().and_then(|b| b.floor_clock(t));
         t.bounce = own.or_else(|| t.bounce.map(|c| c.delay(self.start)));
-        if let Some(s) = &self.simulate {
-            t.state = s.initial(t);
-        }
         t
     }
 
@@ -1141,23 +1225,9 @@ impl Node {
             )
     }
 
-    // Validation sees time 0. An export also judges values that follow the clock
-    // on every frame this node is drawn, with the renderer's own samples.
-    fn sweep(
-        &self,
-        scene: &Scene,
-        chain: &[&Node],
-        mut project: impl FnMut(Sample) -> Result<()>,
-    ) -> Result<()> {
+    fn timed_colors(&self) -> impl Iterator<Item = (&'static str, &ColorTrack)> {
         let gradient = self.gradient.as_ref();
-        let tracks: Vec<Track> = PROPERTIES
-            .iter()
-            .filter_map(|(name, range, field)| Some(("", *name, range, field(self)?)))
-            .chain(gradient.map(|g| ("", "gradient angle", UNBOUNDED, &g.angle)))
-            .chain(self.outer_tracks())
-            .filter(|track| track.3.timed())
-            .collect();
-        let colors: Vec<_> = [
+        [
             ("fill", Some(&self.fill)),
             ("stroke", self.stroke.as_ref()),
             ("gradient.from", gradient.map(|g| &g.from)),
@@ -1170,7 +1240,23 @@ impl Node {
                 .flat_map(|g| g.stops.iter().map(|stop| ("gradient stop", Some(&stop.color)))),
         )
         .filter_map(|(name, color)| Some((name, color.filter(|c| c.timed())?)))
-        .collect();
+    }
+
+    // Simulated nodes are checked in dependency order after their state has advanced.
+    fn sweep(
+        &self,
+        scene: &Scene,
+        chain: &[&Node],
+        mut project: impl FnMut(Sample) -> Result<()>,
+    ) -> Result<()> {
+        let tracks: Vec<Track> = PROPERTIES
+            .iter()
+            .filter_map(|(name, range, field)| Some(("", *name, range, field(self)?)))
+            .chain(self.gradient.as_ref().map(|g| ("", "gradient angle", UNBOUNDED, &g.angle)))
+            .chain(self.outer_tracks())
+            .filter(|track| track.3.timed())
+            .collect();
+        let colors: Vec<_> = self.timed_colors().collect();
         let projected = tracks.iter().any(|track| {
             track.0.is_empty()
                 && ["tilt_x", "tilt_y", "z", "scale", "width", "height"].contains(&track.1)
@@ -1237,11 +1323,14 @@ impl Node {
             duration > 0.0 && self.start + duration <= parent_duration + TIME_EPSILON,
             "duration must be positive and fit within parent"
         );
-        let clock = self.contact(Sample {
+        let mut clock = self.contact(Sample {
             duration,
             instance: self.instance.unwrap_or(parent.instance),
             ..parent
         });
+        if let Some(s) = &self.simulate {
+            clock.state = s.initial(clock)?;
+        }
         for (name, transition) in [("enter", &self.enter), ("exit", &self.exit)] {
             if let Some(transition) = transition {
                 transition
@@ -1275,9 +1364,6 @@ impl Node {
         self.check_dynamic(clock)?;
         if let Some(b) = &self.ballistic {
             b.validate(clock)?;
-        }
-        if let Some(s) = &self.simulate {
-            s.validate(clock)?;
         }
         if let Some(b) = &self.body {
             let free = pass.chain.last().is_none_or(|p| p.layout == Layout::Free);
@@ -1426,14 +1512,16 @@ impl Node {
         check(clock)?;
         let pose = [&self.tilt_x, &self.tilt_y, &self.z, &self.scale];
         for track in pose.into_iter().chain(&self.width).chain(&self.height) {
-            if let Value::Keyframes(keys) = track {
+            if self.simulate.is_none()
+                && let Value::Keyframes(keys) = track
+            {
                 for key in keys {
                     check(clock.at(key.time))?;
                 }
             }
         }
         pass.chain.push(self);
-        if pass.frames {
+        if pass.frames && self.simulate.is_none() {
             self.sweep(scene, &pass.chain, check)?;
         }
         // Animated extents are unknown until layout. Check them again when painting.
@@ -1448,7 +1536,7 @@ impl Node {
             );
             mask.validate(scene, base, clock, fixed, pass).context("mask")?;
         }
-        check_links(&self.children, self.camera.as_ref())?;
+        check_links(&self.children, self.camera.as_ref(), Some((&pass.chain, duration)))?;
         let child_size = inner_size(fixed, self.padding);
         let bones = self.rig.as_ref().map(|r| r.names()).unwrap_or_default();
         for (i, child) in self.children.iter().enumerate() {

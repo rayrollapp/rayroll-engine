@@ -348,26 +348,24 @@ pub(crate) struct Stepper {
     state: [f64; 8],
 }
 impl Simulate {
-    pub(crate) fn validate(&self, t: Sample) -> Result<()> {
+    pub(crate) fn initial(&self, t: Sample) -> Result<[f64; 8]> {
         ensure!(
             (1..=8).contains(&self.state.len()) && t.duration <= 120.,
             "simulate supports 1 to 8 states and 120 seconds per clip"
         );
-        for (name, slot) in self.state.keys().zip(self.initial(t)) {
+        let mut initial = [f64::NAN; 8];
+        for (slot, (name, value)) in initial.iter_mut().zip(&self.state) {
+            value.validate(t.duration, &format!("simulate.state.{name}"), &SIGNED)?;
+            *slot = value.precise(t.at(0.));
             ensure!(slot.abs() <= f64::from(MAX_COORDINATE), "simulate.state.{name} is invalid");
         }
-        let unknown = self.step.keys().find(|k| !self.state.contains_key(*k));
-        ensure!(unknown.is_none(), "simulate.step.{} has no state", unknown.unwrap());
-        Ok(())
-    }
-    pub(crate) fn initial(&self, t: Sample) -> [f64; 8] {
-        let mut state = [f64::NAN; 8];
-        for (slot, v) in state.iter_mut().zip(self.state.values()) {
-            let mut start = t.at(0.);
-            start.state = [f64::NAN; 8];
-            *slot = read(v, start, None);
+        for (name, rule) in &self.step {
+            ensure!(self.state.contains_key(name), "simulate.step.{name} has no state");
+            if rule.targets().is_empty() {
+                rule.validate(t.duration, &format!("simulate.step.{name}"), &SIGNED)?;
+            }
         }
-        state
+        Ok(initial)
     }
     /// Replay from the start after a backward seek. Commit only complete, valid ticks.
     pub(crate) fn advance(
@@ -378,7 +376,7 @@ impl Simulate {
     ) -> Result<[f64; 8]> {
         let tick = t.frame(HZ);
         if held.as_ref().is_none_or(|s| s.tick > tick) {
-            *held = Some(Stepper { tick: 0, state: self.initial(t) });
+            *held = Some(Stepper { tick: 0, state: self.initial(t)? });
         }
         let s = held.as_mut().unwrap();
         while s.tick < tick {
@@ -387,7 +385,10 @@ impl Simulate {
             let mut next = s.state;
             for (slot, name) in next.iter_mut().zip(self.state.keys()) {
                 if let Some(rule) = self.step.get(name) {
-                    *slot = read(rule, at, Some(bounds));
+                    *slot = match rule {
+                        Value::Expression(e) => e.evaluate(at, Some(bounds)),
+                        _ => rule.sample(at).into(),
+                    };
                     ensure!(
                         slot.abs() <= f64::from(MAX_COORDINATE),
                         "simulate.step.{name} is invalid at {}s",
@@ -398,11 +399,5 @@ impl Simulate {
             (s.state, s.tick) = (next, s.tick + 1);
         }
         Ok(s.state)
-    }
-}
-fn read(v: &Value, t: Sample, bounds: Option<&Bounds>) -> f64 {
-    match v {
-        Value::Expression(e) => e.evaluate(t, bounds),
-        _ => v.sample(t).into(),
     }
 }
