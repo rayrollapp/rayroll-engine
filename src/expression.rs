@@ -730,6 +730,12 @@ pub(crate) fn check_source(document: &mut Value) -> Result<()> {
             authored(s).with_context(|| format!("invalid expression {s:?}"))?;
         }
         Ok(())
+    })?;
+    // Text placeholders hold formulas too.
+    let Some(nodes) = document.get_mut("nodes") else { return Ok(()) };
+    texts(nodes, &|s| {
+        let bodies = s.split("{=").skip(1).map(|tail| tail.split('}').next().unwrap());
+        bodies.into_iter().try_for_each(authored).with_context(|| format!("invalid text {s:?}"))
     })
 }
 

@@ -427,6 +427,23 @@ fn internal_programs_require_core_input_regardless_of_library() {
     assert_eq!(checked(doc, base).unwrap().nodes[0].x.at(1.), 4.);
     let text = document(json!([{"kind":"text","text":source}]));
     assert_eq!(compile(text, base).unwrap().scene.nodes[0].text.as_deref(), Some(source));
+    // A placeholder is a formula too, with or without a library. Other text is free.
+    for library in [Value::Null, json!({})] {
+        let mut doc = document(json!([{"kind":"text","text":"a; b@c {=time*2;@0+1}"}]));
+        if !library.is_null() {
+            doc["library"] = library;
+        }
+        assert!(rejection(doc, base).contains("reserved Core binding syntax"));
+    }
+    // A scene without nodes is valid. One that is not an object gets a JSON error.
+    assert!(common::stdin("check", br#"{"duration":1}"#).status.success());
+    for bad in ["[]", "3"] {
+        let out = common::stdin("check", bad.as_bytes());
+        let error: Value = serde_json::from_slice(&out.stderr).expect("a JSON error");
+        assert_eq!(error["ok"], false);
+    }
+    let free = document(json!([{"kind":"text","text":"a; b@c {=time*2}"}]));
+    assert!(compile(free, base).is_ok());
     let mut color = document(json!([]));
     color["background"] = json!("=hsl(time;@0,50,40)");
     assert!(rejection(color, base).contains("reserved Core binding syntax"));
