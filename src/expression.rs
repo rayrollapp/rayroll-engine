@@ -15,7 +15,10 @@ use std::sync::LazyLock;
 #[schemars(with = "String")]
 pub struct Expression(String, Box<[Term]>, bool, Box<[Target]>, bool);
 
-pub(crate) type Bounds<'a> = std::collections::HashMap<String, (Rect, Point, Option<&'a Measured>)>;
+pub(crate) type Bounds<'a> =
+    std::collections::HashMap<String, (Rect, Point, Option<&'a Measured>, Joints)>;
+/// A rig's bone matrices from rig units to the parent coordinates, with each pivot.
+pub(crate) type Joints = BTreeMap<String, (skia_safe::Matrix, Point)>;
 /// Sibling ID and whether the expression needs its measured path.
 pub(crate) type Target = (String, bool);
 
@@ -31,6 +34,8 @@ enum Term {
     Slot(usize),
     Field(Box<str>, fn(Rect, Point) -> f32),
     Path(Box<str>, Box<(Term, Reader, Option<Term>)>),
+    /// boneX or boneY of a sibling's bone, at its pivot or a rig-space point.
+    Bone(Box<BoneRead>, bool),
     Variable(fn(&Sample) -> f64),
     /// A simulate state by slot. Director lowers authored names to s0..s7.
     State(usize),
@@ -40,6 +45,9 @@ enum Term {
     /// The parser's message, reported at validation with the node's location.
     Invalid(String),
 }
+
+/// Sibling ID, bone name and an optional rig-space point.
+type BoneRead = (Box<str>, Box<str>, Option<[Term; 2]>);
 
 fn splitmix(seed: u64) -> u64 {
     let mut z = seed.wrapping_add(0x9e3779b97f4a7c15);
@@ -174,18 +182,26 @@ impl Term {
             Self::Slot(i) => slots[*i],
             Self::Field(id, get) => bounds
                 .and_then(|b| b.get(id.as_ref()))
-                .map_or(f64::NAN, |&(r, p, _)| get(r, p).into()),
+                .map_or(f64::NAN, |(r, p, ..)| get(*r, *p).into()),
             Self::Path(id, call) => {
                 let x = call.0.eval(t, bounds, slots);
                 let y = call.2.as_ref().map_or(0., |v| v.eval(t, bounds, slots));
-                let Some((_, _, Some(path))) = bounds.and_then(|b| b.get(id.as_ref())) else {
+                let Some((_, _, Some(path), _)) = bounds.and_then(|b| b.get(id.as_ref())) else {
                     return f64::NAN;
                 };
                 if !x.is_finite() || !y.is_finite() {
                     return f64::NAN;
                 }
                 let x = if call.2.is_some() { x } else { x.clamp(0., 1.) };
-                call.1(path, x as f32, y as f32).unwrap_or(f64::NAN)
+                call.1(path, x, y).unwrap_or(f64::NAN)
+            }
+            Self::Bone(read, y) => {
+                let (id, bone, at) = &**read;
+                let joint = bounds.and_then(|b| b.get(id.as_ref())?.3.get(bone.as_ref()));
+                let Some((m, pivot)) = joint else { return f64::NAN };
+                let at = at.as_ref().map(|[x, y]| [x, y].map(|v| v.eval(t, bounds, slots) as f32));
+                let p = m.map_point(at.map_or(*pivot, |[x, y]| Point::new(x, y)));
+                f64::from(if *y { p.y } else { p.x })
             }
             Self::Variable(f) => f(t),
             Self::State(i) => t.state[*i],
@@ -464,6 +480,24 @@ impl<'a> Parser<'a> {
                 _ => bail!("unknown variable {name:?}"),
             }));
         }
+        if matches!(name, "boneX" | "boneY") {
+            self.input = self.input.trim_start();
+            let id = self.token(ident);
+            ensure!(valid(id) && self.eat(','), "{name} requires a sibling ID and a bone name");
+            self.input = self.input.trim_start();
+            let bone = self.token(ident);
+            ensure!(!bone.is_empty(), "{name} requires a bone name made of letters, digits or _");
+            let at = if self.eat(',') {
+                let x = self.expr(0)?;
+                ensure!(self.eat(','), "{name} requires both x and y of a rig point");
+                Some([x, self.expr(0)?])
+            } else {
+                None
+            };
+            ensure!(self.eat(')'), "expected ) after {name} arguments");
+            self.targets.push((id.into(), false));
+            return Ok(Term::Bone(Box::new((id.into(), bone.into(), at)), name == "boneY"));
+        }
         if let Some(read) = reader(name) {
             self.input = self.input.trim_start();
             let id = self.token(ident);
@@ -553,7 +587,7 @@ fn valid(s: &str) -> bool {
 }
 fn available(name: &str) -> bool {
     valid(name)
-        && !matches!(name, "hsl" | "nth")
+        && !matches!(name, "hsl" | "nth" | "boneX" | "boneY")
         && reader(name).is_none()
         && !(0..=7).any(|n| builtin(name, n).is_some())
 }
