@@ -198,3 +198,29 @@ fn body_errors_name_the_node() {
     let long = json!({"width":W,"height":W,"fps":30,"duration":121,"nodes":[floor(150)]});
     assert!(rejection(long).contains("at most 120 seconds"));
 }
+
+#[test]
+fn a_fully_rounded_box_rolls_like_a_ball_and_a_rounded_box_keeps_its_weight() {
+    let roll = |shape: Value| {
+        let mut node = json!({"fill":"#FF0000","x":20,"y":120,"width":60,"height":60,
+            "body":{"velocity":[60,0],"friction":1,"bounce":0}});
+        node.as_object_mut().unwrap().extend(shape.as_object().unwrap().clone());
+        let floor = json!({"kind":"path","path":"M0 180 L200 180","fill":"#00000000",
+            "width":200,"height":200,"body":{"fixed":true,"bounce":0,"friction":1}});
+        red(&frames(document(json!([floor, node])), &[50])[0]).1.0
+    };
+    let (disc, round) =
+        (roll(json!({"kind":"ellipse"})), roll(json!({"kind":"rectangle","radius":30})));
+    assert!(disc > 100., "the disc should roll, at {disc}");
+    assert!((disc - round).abs() < 2., "disc {disc}, rounded box {round}");
+    // A light box is knocked away much faster than a heavy one. Rounding must not make it light.
+    let hit = |radius: u32| {
+        let target = json!({"kind":"rectangle","fill":"#FF0000","x":100,"y":70,"width":60,
+            "height":60,"radius":radius,"body":{"gravity":0,"friction":0}});
+        let bullet = json!({"kind":"rectangle","fill":"#0000FF","x":20,"y":80,"width":40,
+            "height":40,"body":{"gravity":0,"friction":0,"velocity":[200,0],"bounce":1}});
+        red(&frames(document(json!([target, bullet])), &[30])[0]).1.0
+    };
+    let (square, rounded) = (hit(0), hit(15));
+    assert!(square > 135. && (square - rounded).abs() < 6., "square {square}, rounded {rounded}");
+}

@@ -100,7 +100,9 @@ impl Body {
         let a = Point::new(n.anchor_x * w, n.anchor_y * h);
         let local = |p: Point| Vector::new((p.x - a.x) * s, (p.y - a.y) * s);
         let (hx, hy, middle) = (w * s / 2., h * s / 2., local(Point::new(w / 2., h / 2.)));
-        let r = (radius * s).min(hx.min(hy) / 2.); // a round box weighs its core, so keep one
+        let r = (radius * s).min(hx.min(hy));
+        // Rapier weighs a round box by its core alone, so its true outline sets the mass.
+        let mut weight = None;
         let shapes = match n.kind {
             Kind::Path => {
                 ensure!(self.fixed, "a path body must be fixed");
@@ -137,12 +139,24 @@ impl Body {
                 ensure!(w == h, "an ellipse or ball body needs equal width and height");
                 vec![ColliderBuilder::ball(hx)]
             }
-            Kind::Rectangle if r > 0. => vec![ColliderBuilder::round_cuboid(hx - r, hy - r, r)],
+            // Full rounding leaves no flat side: a circle or a capsule.
+            Kind::Rectangle if r >= hx && r >= hy => vec![ColliderBuilder::ball(r)],
+            Kind::Rectangle if r >= hx => vec![ColliderBuilder::capsule_y(hy - r, r)],
+            Kind::Rectangle if r >= hy => vec![ColliderBuilder::capsule_x(hx - r, r)],
+            Kind::Rectangle if r > 0. => {
+                let core = rapier2d::parry::shape::Cuboid::new(Vector::new(hx - r, hy - r));
+                let round =
+                    rapier2d::parry::shape::RoundCuboid { inner_shape: core, border_radius: r };
+                let outline = round.to_polyline(8);
+                weight = Some(MassProperties::from_convex_polygon(self.density, &outline));
+                vec![ColliderBuilder::round_cuboid(hx - r, hy - r, r)]
+            }
             _ => vec![ColliderBuilder::cuboid(hx, hy)],
         };
         let shapes = shapes.into_iter().map(|c| {
             let c = if n.kind == Kind::Path { c } else { c.translation(middle) };
-            c.restitution(self.bounce).friction(self.friction).density(self.density)
+            let c = c.restitution(self.bounce).friction(self.friction).density(self.density);
+            weight.map_or(c.clone(), |m| c.mass_properties(m))
         });
         let moves = |v: &Value| v.timed() || matches!(v, Value::Keyframes(_));
         let body = match self.fixed {
