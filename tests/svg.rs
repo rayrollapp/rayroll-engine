@@ -375,6 +375,20 @@ fn static_editor_prefix_does_not_hide_plain_href() {
     }
 }
 
+#[test]
+fn many_editor_prefixes_may_share_an_attribute_name() {
+    let tags: String = (0..9).map(|i| format!("<p{i}:tag/>")).collect();
+    let (dir, scene) = fixture(
+        &format!(
+            r##"{tags}<defs><rect id="tile" width="12" height="12" fill="lime" p0:label="a" p1:label="b"/></defs>
+       <use href="#tile"/>"##
+        ),
+        json!([]),
+    );
+    let mut renderer = Renderer::new(&scene, &dir.0).unwrap();
+    assert_eq!(pixel(renderer.frame(0).unwrap(), 4, 4), [0, 255, 0]);
+}
+
 fn rig_fixture(elements: Value, rig: Value) -> (common::Scratch, Scene) {
     let (dir, mut scene) =
         fixture(r#"<g id="parent"><path id="part" fill="white" d="M8 8H16V16H8Z"/></g>"#, elements);

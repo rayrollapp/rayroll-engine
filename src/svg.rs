@@ -281,13 +281,15 @@ fn static_references(text: &str, mut err: roxmltree::Error) -> Result<Cow<'_, [u
         return Ok(Cow::Borrowed(text.as_bytes()));
     };
     let mut body = text[start..].to_owned();
-    for _ in 0..8 {
+    // Each pass declares one more prefix, with its own URI so that two
+    // prefixes can carry the same attribute name.
+    loop {
         match err {
             roxmltree::Error::UnknownNamespace(ref prefix, _) => {
                 let uri = if prefix == "xlink" {
-                    "http://www.w3.org/1999/xlink"
+                    "http://www.w3.org/1999/xlink".to_owned()
                 } else {
-                    "urn:velora:editor"
+                    format!("urn:velora:{prefix}")
                 };
                 body.insert_str(4, &format!(" xmlns:{prefix}='{uri}'"));
             }
