@@ -447,6 +447,21 @@ fn emitted_programs_round_trip_through_the_cli() {
 }
 
 #[test]
+fn compiled_simulate_scenes_load_again_and_stale_keys_still_fail() {
+    let nodes = json!([{"kind":"rectangle","width":20,"height":20,"y":"=y",
+        "simulate":{"state":{"y":0,"vy":0},"step":{"vy":"=vy+900*dt","y":"=y+vy*dt"}}}]);
+    let compiled = common::stdin("compile", document(nodes).to_string().as_bytes());
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let replay = common::stdin("check", &compiled.stdout);
+    assert!(replay.status.success(), "{}", String::from_utf8_lossy(&replay.stderr));
+    let again = common::stdin("compile", &compiled.stdout);
+    assert_eq!(again.stdout, compiled.stdout);
+    let mut stale: Value = serde_json::from_slice(&compiled.stdout).unwrap();
+    stale["nodes"][0]["vars"] = json!({});
+    assert!(!common::stdin("check", stale.to_string().as_bytes()).status.success());
+}
+
+#[test]
 fn curve_variable_errors_trace_the_declaring_local() {
     let base = Path::new(".");
     let vars = json!({"a":"=u","b":"=2*a"});

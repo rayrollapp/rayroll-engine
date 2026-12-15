@@ -795,18 +795,16 @@ pub fn compile(mut document: Value, base: &Path) -> Result<Compiled> {
     if document.get("sequence").is_some() {
         serde_json::from_value::<Project>(document).context("parse project")?.compile(base)
     } else {
-        // Keep ordinary compiled documents unchanged, including relative sources.
-        if !needs_expansion(&document) {
+        // Keep ordinary and compiled documents unchanged, including relative sources.
+        // A compiled file keeps Core fields such as simulate. Stale authoring keys
+        // still fail, because Core rejects unknown fields.
+        if document["compiled"] == true || !needs_expansion(&document) {
             if document["compiled"] != true {
                 crate::expression::check_source(&mut document)?;
             }
             return finish(document, Vec::new(), Catalog::new(), base);
         }
         let root = document.as_object_mut().context("expected scene object")?;
-        ensure!(
-            root.get("compiled").is_none_or(|v| v == false),
-            "compiled Core cannot contain authoring fields"
-        );
         let mut lib = load_library(take(root, "library")?, base)?;
         if let Some(params) = take::<Params>(root, "params")? {
             lib.tokens.extend(params);
