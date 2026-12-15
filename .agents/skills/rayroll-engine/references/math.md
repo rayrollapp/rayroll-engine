@@ -23,6 +23,7 @@ Use a string beginning with `=` in an animated field. Names are case sensitive. 
 | `normalX(id,p)`, `normalY(id,p)`, `tangentAngle(id,p)` | Unit normal (−ty, tx) and tangent direction in degrees. Add `normalX(track,p)*offset` and the matching y term for parallel motion. |
 | `nearestU(id,x,y)` | Approximate closest fraction of full transformed arc length, in [0,1]. Use the result with point, normal or tangent readers. |
 | `distanceToPath(id,x,y)` | Unsigned distance in parent pixels to the nearest point on the path. A point inside a closed shape can have positive distance to its outline. |
+| `boneX(id,bone)`, `boneY(id,bone)`, `boneX(id,bone,px,py)`, `boneY(id,bone,px,py)` | Posed joint of a sibling's rig bone, or the rig point (px, py) carried by that bone, in parent pixels. See [SVG rigs and poses](#svg-rigs-and-poses). |
 | `=hsl(h,s,l)` | Color fields only. Hue in degrees, saturation and lightness in [0,100]. Put transparency in opacity or hex alpha. |
 
 Use `+ - * / %`, unary minus, parentheses and scientific notation. All intermediate values must be finite. Division or modulo by zero and reversed random bounds fail. For an even distribution including both endpoints, use `index/max(1,count-1)`. For a closed loop, use `index/count` to avoid a duplicate endpoint.
@@ -80,8 +81,8 @@ Siblings resolve in dependency order and paint in document order. Use a shared d
 }
 ```
 
-- `deform` remaps a native path or SVG path element. `sourceX` and `sourceY` are local source coordinates. `u` is normalized horizontal position in the path bounds, or vertical for zero width. With `deform.guide`, x is a clamped distance fraction and y is a normal offset. To keep multiple details registered, use a common source span, such as `{"guide":"trail","x":"=sourceX/540","y":"=sourceY"}` for paths authored from x=0 to 540 around y=0. Otherwise each detail defaults to its own bounds.
-- `reveal` trims visible length. `morph` interpolates compatible SVG verbs and conic weights. Use `boolean` with `op` set to `union`, `intersect` or `difference` plus a second local `path` for static geometry. Boolean paths cannot morph. For SVG element motion, set the pivot in local SVG units and use the parent SVG space for its route.
+- `deform` remaps a native path or SVG path element. On any other node, such as a group, image, video, text or SVG, it bends the finished picture on a 32 × 32 grid, with `sourceX` and `sourceY` in the node box. Content outside the box is cut off, so pad a group around strokes and overhangs. `sourceX` and `sourceY` are local source coordinates. `u` is normalized horizontal position in the path bounds, or vertical for zero width. With `deform.guide`, x is a clamped distance fraction and y is a normal offset. To keep multiple details registered, use a common source span, such as `{"guide":"trail","x":"=sourceX/540","y":"=sourceY"}` for paths authored from x=0 to 540 around y=0. Otherwise each detail defaults to its own bounds.
+- `reveal` trims visible length. `morph` interpolates compatible SVG verbs and conic weights. List further targets in `morph.also`, each with its own `to` and `progress`. Every target adds its own offset from the original, so a smile and a raised brow combine without undoing each other. Use `boolean` with `op` set to `union`, `intersect` or `difference` plus a second local `path` for static geometry. Boolean paths cannot morph. For SVG element motion, set the pivot in local SVG units and use the parent SVG space for its route.
 
 ## Nearest points
 
@@ -105,6 +106,49 @@ Here the gold dot moves horizontally. The white marker stays on the rail and gro
   ]
 }
 ```
+
+## SVG rigs and poses
+
+This scene uses an SVG with a 64 × 64 viewBox and an element named `hand` centered at (30,20). Save the following as `arm.svg` beside the JSON.
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <circle id="hand" cx="30" cy="20" r="3" fill="orange"/>
+  <path id="cloth" d="M10 32H30V42H10Z" fill="skyblue"/>
+</svg>
+```
+
+```json
+{
+  "width":256,"height":256,"duration":2,
+  "library":{"poses":{"lift":{"upper":[0,"=-4*progress",0]}}},
+  "nodes":[{"kind":"svg","src":"arm.svg",
+    "rig":{
+      "bones":[{"name":"upper","pivot":[10,20]},
+               {"name":"lower","parent":"upper","pivot":[20,20],"limits":[0,140]}],
+      "ik":[{"root":"upper","bone":"lower","tip":[30,20],"x":24,"y":"=20+5*sin(PI*time)"}],
+      "poses":{"layers":[{"clip":"lift","start":0.5,"weight":1}]}
+    },
+    "elements":[
+      {"target":"#hand","pivot":[30,20],"attach":{"bone":"lower","at":[30,20]}},
+      {"target":"#cloth","mesh":{"pins":[[[0,0],{"bone":"lower"}],[[0,0],[0,"=3*sin(PI*time)"]]]}}
+    ]
+  }]
+}
+```
+
+- **Rig.** List up to 256 bones, parents first. Pivots, tips and IK targets use root SVG user units in the original drawing. Bone x, y and clockwise rotation are local offsets. Limits are [minimum, maximum] degrees. Up to 64 IK chains solve in order after poses. Shared joints can move again. Use bend 1 or -1 to choose the elbow side and limits to forbid a fold. The opposite side is tried only when limits stop the chain bending the chosen way at all. A chain that bends the chosen way and meets a limit keeps that side, and its tip falls short smoothly. Set `strict: true` on a chain to fail `check` when its real tip misses by more than half a unit. The error names the cause: beyond the chain's full reach, inside its minimum reach, or a bone stopped at its joint limit.
+- **Preferred angles.** A bone's `prefer` is a local rotation in degrees, within its limits. A chain without `bend` takes its elbow side from the shape its bones make at their `prefer` angles, with 0 for bones that have none. The side stays fixed for the whole clip. In chains of three or more bones, each joint keeps its preferred side and the bones share the distance as in that shape, so a target at the preferred tip gives the preferred pose. An explicit `bend` still sets the side. Without `prefer` the solver is unchanged. A straight preferred shape gives no side, so bend at least one joint.
+- **Hands and feet.** A chain of two or more bones accepts `angle`, the clockwise degrees its tip bone keeps from the drawn direction. The other bones reach so the tip still lands on the target. Animate it to turn a wrist on its own.
+- **Shared targets.** `outer: true` reads an IK `x` and `y` in the node's parent coordinates, the space of sibling `x` and `y`. Two characters that reach for `=handX` and `=handY` then meet without converting into each viewBox. This assumes the default `preserveAspectRatio`.
+- **Native shapes.** A group takes the same `rig`, in its local pixels. A child with `"attach":{"bone":"lower"}` is carried by that bone about its anchor, with the same `at`, `weight` and `orient` as an SVG attachment. `at` is in the group's local pixels. Sibling references still read the child's unposed box.
+- **Reading another rig.** `boneX(father, hand)` and `boneY(father, hand)` give the posed joint of bone `hand` on sibling `father` in the shared parent coordinates. `boneX(father, hand, 30, 64)` carries the rig point (30, 64), such as a fingertip, through the bone. Poses, IK and limits are included. Use them in x, y, rotation and IK `x` and `y`. For an IK target add `outer: true`. The reader resolves after the sibling, and a loop between two rigs is rejected as a dependency cycle. Bone names must be letters, digits or `_` to be read. A reader hides while its sibling is not drawn.
+- **Poses.** Each clip maps bone names to [dx, dy, rotation] tracks. Entries in `rig.poses.clips` override matching `library.poses` names. Clips without layers stay idle. Layers blend in order from zero offset, or add weighted offsets with `additive: true`. Their weight runs from 0 to 1. Start is in SVG-local seconds and defaults to 0. Clip and weight clocks begin there, with progress reaching 1 at the SVG end. Pose offsets add to bone tracks before joint limits.
+- **Attachments.** The element pivot is local. The optional `at` point is in root SVG units before the bone moves. Omit it to preserve the original offset. Animate weight from 1 to 0 to return to ordinary element motion. Set `orient: false` to follow position alone. A zero-scale element or ancestor hides the part until it reappears.
+- **Mesh.** Supply a rectangular grid of 2–64 rows and columns, top to bottom and left to right. Each pin is a local [dx, dy] offset or a bone name in an object with optional `offset`. Set `bounds: [x,y,width,height]` to keep the grid fixed across morphs. Otherwise it spans the current path's control points. Bilinear interpolation moves endpoints and controls before reveal. Straight edges are split into rows plus columns pieces so they bend too.
+- **Order.** An element `order` above 0 paints it in front of the whole SVG and below 0 behind it. At 0 it keeps its drawn place. Animate it to pass an arm in front of a body. Ordered elements draw in document order within each side. Do not nest them.
+- **Relative order.** Add `"relative_to":"#torso"` to paint the element just above that element when `order` is positive and just below it when negative, for example an arm between the torso and the head. The other element must have a unique id and must not contain or sit inside the moved one. The SVG is then drawn in slices around it. A group that holds parts on both sides applies its own opacity, filter or blend to each slice separately, and content reused with `<use>` from outside `<defs>` can vanish in a slice.
+- **Scope.** A rig and its attachments belong to one SVG or group. These constraints do not simulate collisions or physics joints. Mesh pins work on SVG paths. Other nodes bend with `deform`.
 
 ## Two-bone motion
 
