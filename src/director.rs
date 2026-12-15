@@ -24,6 +24,8 @@ type Object = Map<String, Value>;
 pub struct Library {
     pub assets: Catalog,
     pub motions: BTreeMap<String, Preset>,
+    /// Named SVG pose clips. Bone names map to [dx, dy, rotation] tracks.
+    pub poses: BTreeMap<String, BTreeMap<String, [Value; 3]>>,
     pub transitions: BTreeMap<String, Transition>,
     pub tokens: Params,
     /// Named arithmetic functions, e.g. {"wave":{"args":["x","a"],"body":"a*sin(x)"}}.
@@ -284,6 +286,31 @@ impl<'a> Expansion<'a> {
             let component = take::<String>(node, "use")?;
             let stagger = take::<f64>(node, "stagger")?;
             if component.is_none() {
+                // Import only referenced clips, before resolving the receiving node's vars.
+                if let Some(poses) = node
+                    .get_mut("rig")
+                    .and_then(|r| r.get_mut("poses"))
+                    .and_then(Value::as_object_mut)
+                    && let Some(layers) = poses.get("layers").and_then(Value::as_array)
+                {
+                    let imports: Vec<_> = layers
+                        .iter()
+                        .filter_map(|layer| {
+                            let key = layer["clip"].as_str()?;
+                            self.lib.poses.get_key_value(key)
+                        })
+                        .collect();
+                    for (key, clip) in imports {
+                        let clips = poses
+                            .entry("clips")
+                            .or_insert_with(|| json!({}))
+                            .as_object_mut()
+                            .context("expected pose clips object")?;
+                        if !clips.contains_key(key) {
+                            clips.insert(key.clone(), serde_json::to_value(clip)?);
+                        }
+                    }
+                }
                 self.lib.locals(node, None)?;
             }
             if stagger.is_some() && repeat.is_none() && component.is_none() {
