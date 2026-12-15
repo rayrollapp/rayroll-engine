@@ -1,5 +1,7 @@
 pub mod animation;
 mod cache;
+pub mod constraints;
+pub mod deform;
 pub mod expression;
 mod layout;
 mod media;
@@ -8,7 +10,9 @@ mod metal;
 pub mod paint;
 pub mod paths;
 pub mod physics;
+pub mod pose;
 mod render;
+pub mod rig;
 pub mod rigid;
 pub mod scene;
 pub mod svg;
