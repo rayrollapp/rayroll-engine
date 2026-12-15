@@ -30,9 +30,7 @@ pub type Catalog = BTreeMap<String, Asset>;
 pub(crate) fn absolute(base: &Path, src: &str) -> Result<String> {
     not_blank(src, "asset path")?;
     let path = std::path::absolute(base.join(src))?;
-    path.into_os_string()
-        .into_string()
-        .map_err(|_| anyhow::anyhow!("asset path must be UTF-8"))
+    path.into_os_string().into_string().map_err(|_| anyhow::anyhow!("asset path must be UTF-8"))
 }
 
 pub(crate) fn prepare(catalog: &mut Catalog, base: &Path) -> Result<()> {

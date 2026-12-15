@@ -10,24 +10,15 @@ fn tiny_scene(nodes: serde_json::Value) -> Scene {
 
 #[test]
 fn boundaries_and_random_access() {
-    let s = tiny_scene(
-        json!([{"kind":"group","start":0.1,"duration":0.2,"children":[
-            {"kind":"rectangle","width":4,"height":4,"x":[{"time":0,"value":0},{"time":0.2,"value":20}]}
-        ]}]),
-    );
+    let s = tiny_scene(json!([{"kind":"group","start":0.1,"duration":0.2,"children":[
+        {"kind":"rectangle","width":4,"height":4,"x":[{"time":0,"value":0},{"time":0.2,"value":20}]}
+    ]}]));
     assert_eq!(s.frames(), 110);
     let mut r = Renderer::new(&s, Path::new(".")).unwrap();
     let frame = r.frame(20).unwrap().to_vec();
     assert_eq!(&frame[40..44], &[255; 4]);
     assert_eq!(frame[0], 0);
-    assert!(
-        r.frame(30)
-            .unwrap()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|p| p[0] == 0)
-    );
+    assert!(r.frame(30).unwrap().as_chunks::<4>().0.iter().all(|p| p[0] == 0));
     assert_eq!(r.frame(10).unwrap()[0], 255);
     assert_eq!(r.frame(20).unwrap(), frame);
     assert!(r.frame(110).is_err());
@@ -79,14 +70,7 @@ fn text_and_vector_shapes_render() {
     ] {
         let s = tiny_scene(json!([node]));
         let mut r = Renderer::new(&s, Path::new(".")).unwrap();
-        assert!(
-            r.frame(40)
-                .unwrap()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|p| p[0] > 0)
-        );
+        assert!(r.frame(40).unwrap().as_chunks::<4>().0.iter().any(|p| p[0] > 0));
     }
 }
 
@@ -119,43 +103,20 @@ fn streamed_mp4_with_audio_and_independent_trims() {
     let hashes = ffmpeg()
         .args(["-v", "error", "-i"])
         .arg(&output)
-        .args([
-            "-map",
-            "0:v:0",
-            "-fps_mode",
-            "passthrough",
-            "-f",
-            "framemd5",
-            "-",
-        ])
+        .args(["-map", "0:v:0", "-fps_mode", "passthrough", "-f", "framemd5", "-"])
         .output()
         .unwrap();
-    assert!(
-        hashes.status.success(),
-        "{}",
-        String::from_utf8_lossy(&hashes.stderr)
-    );
+    assert!(hashes.status.success(), "{}", String::from_utf8_lossy(&hashes.stderr));
     let hashes = String::from_utf8(hashes.stdout).unwrap();
     assert!(hashes.contains("#tb 0: 1/4"), "{hashes}");
     let pts: Vec<_> = hashes
         .lines()
         .filter(|line| !line.starts_with('#'))
-        .map(|row| {
-            row.split(',')
-                .nth(2)
-                .unwrap()
-                .trim()
-                .parse::<i64>()
-                .unwrap()
-        })
+        .map(|row| row.split(',').nth(2).unwrap().trim().parse::<i64>().unwrap())
         .collect();
     assert_eq!(pts, [0, 1, 2, 3]);
     let audio = common::audio_samples(&output);
-    assert!(
-        (95000..=99000).contains(&audio.len()),
-        "audio bytes {}",
-        audio.len()
-    );
+    assert!((95000..=99000).contains(&audio.len()), "audio bytes {}", audio.len());
     assert!(audio[..18000].iter().all(|b| *b == 0));
     assert!(audio[32000..].iter().any(|b| *b != 0));
     let s:Scene=serde_json::from_value(json!({"width":64,"height":32,"duration":1.5,"fps":4,
@@ -176,14 +137,9 @@ fn nested_boundaries_and_step_keys() {
     s.fps = 30;
     s.duration = 11.;
     let mut r = Renderer::new(&s, Path::new(".")).unwrap();
-    for (i, left, right) in [
-        (302, 0, 0),
-        (303, 255, 0),
-        (305, 255, 0),
-        (306, 0, 255),
-        (308, 0, 255),
-        (309, 0, 0),
-    ] {
+    for (i, left, right) in
+        [(302, 0, 0), (303, 255, 0), (305, 255, 0), (306, 0, 255), (308, 0, 255), (309, 0, 0)]
+    {
         let pixels = r.frame(i).unwrap();
         assert_eq!((pixels[0], pixels[64]), (left, right), "frame {i}");
     }
@@ -197,10 +153,8 @@ fn nested_boundaries_and_step_keys() {
 
 #[test]
 fn malformed_path_returns_json_instead_of_panicking() {
-    let output = common::stdin(
-        "check",
-        br#"{"duration":1,"nodes":[{"kind":"path","path":"M0 0\u0000Z"}]}"#,
-    );
+    let output =
+        common::stdin("check", br#"{"duration":1,"nodes":[{"kind":"path","path":"M0 0\u0000Z"}]}"#);
     assert_eq!(output.status.code(), Some(1));
     let msg: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert!(msg["error"].as_str().unwrap().contains("NUL"));

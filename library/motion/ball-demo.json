@@ -1,0 +1,10 @@
+{
+  "width": 640, "height": 360, "fps": 30, "duration": 6, "background": "#16222B",
+  "library": "motion.json",
+  "nodes": [
+    {"use": "ball", "props": {
+      "collider": {"kind": "path", "id": "wall", "stroke": "#C9D6DF", "stroke_width": 3, "fill": "#00000000", "stroke_join": "round",
+        "path": "M0 80 L120 80 L120 112 L185 112 L185 160 L265 160 L265 178 L300 178 L300 222 Q330 222 345 250 Q470 420 600 230 L640 230"},
+      "r": 16, "x": 30, "y": 63, "vx": 110, "e": 0.45, "mu": 0.6}}
+  ]
+}

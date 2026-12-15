@@ -81,13 +81,7 @@ impl Metal {
         let target = self.target.0;
         // SAFETY: one writer per target. The path is valid through the call.
         unsafe {
-            check(vel_start(
-                target,
-                path.as_ptr(),
-                dims.0,
-                dims.1,
-                scene.fps as i32,
-            ))?;
+            check(vel_start(target, path.as_ptr(), dims.0, dims.1, scene.fps as i32))?;
         }
         let range = scene.output_frames();
         for index in range.clone() {
@@ -109,14 +103,9 @@ impl Metal {
                     )
                     .context("wrap shared Metal texture")?
                 };
-                drawing
-                    .draw(surface.canvas(), index)
-                    .context(crate::DrawError)?;
+                drawing.draw(surface.canvas(), index).context(crate::DrawError)?;
                 self.context.flush_surface(&mut surface);
-                ensure!(
-                    self.context.submit(gpu::SyncCpu::No),
-                    "Metal command submission failed"
-                );
+                ensure!(self.context.submit(gpu::SyncCpu::No), "Metal command submission failed");
                 drop(surface);
                 unsafe { check(vel_submit(target, index - range.start)) }
             })

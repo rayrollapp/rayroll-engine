@@ -32,10 +32,7 @@ fn depth_scales_a_group_around_its_anchor_without_reordering() {
 
 #[test]
 fn animated_tilt_magnifies_the_near_edge() {
-    for (axis, near, far) in [
-        ("tilt_y", (22, 15), (36, 15)),
-        ("tilt_x", (15, 42), (15, 28)),
-    ] {
+    for (axis, near, far) in [("tilt_y", (22, 15), (36, 15)), ("tilt_x", (15, 42), (15, 28))] {
         let s = scene(json!([{
             "kind":"rectangle","x":16,"y":16,"width":32,"height":32,
             (axis):[{"time":0,"value":0},{"time":0.5,"value":60}]
@@ -83,10 +80,8 @@ fn interpolated_and_nested_camera_crossings_fail_before_painting() {
 #[test]
 fn tilted_moving_paths_use_drawing_bounds_for_both_plane_checks() {
     let moving = |width| {
-        scene(
-            json!([{"kind":"path","path":format!("M140 100h{width}v20h-{width}Z"),
-       "tilt_y":60,"motion_path":{"path":"M32 32H50","progress":0}}]),
-        )
+        scene(json!([{"kind":"path","path":format!("M140 100h{width}v20h-{width}Z"),
+       "tilt_y":60,"motion_path":{"path":"M32 32H50","progress":0}}]))
     };
     let mut s = moving(20);
     s.focal_distance = 15.;

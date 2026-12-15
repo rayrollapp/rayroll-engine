@@ -1,0 +1,588 @@
+{
+ "functions": {
+  "pos": {
+   "args": [
+    "x"
+   ],
+   "body": "ceil(clamp(x,0,1))"
+  },
+  "side": {
+   "args": [
+    "ax",
+    "ay",
+    "bx",
+    "by"
+   ],
+   "body": "1-2*pos(0-ax*bx-ay*by)"
+  },
+  "bounce": {
+   "args": [
+    "al",
+    "e"
+   ],
+   "body": "max(0,0-al)*(1+e*smoothstep(15,60,0-al))"
+  },
+  "grip": {
+   "args": [
+    "slip",
+    "j",
+    "mu",
+    "k"
+   ],
+   "body": "clamp(slip*k/(1+k),0-mu*j,mu*j)"
+  },
+  "rad": {
+   "args": [
+    "d"
+   ],
+   "body": "d*PI/180"
+  },
+  "launchX": {
+   "args": [
+    "sd",
+    "s",
+    "a",
+    "w"
+   ],
+   "body": "s*random(sd+3000,.75,1)*cos(rad(a+w*random(sd+6000,-.5,.5)))"
+  },
+  "launchY": {
+   "args": [
+    "sd",
+    "s",
+    "a",
+    "w"
+   ],
+   "body": "s*random(sd+3000,.75,1)*sin(rad(a+w*random(sd+6000,-.5,.5)))"
+  },
+  "cycle": {
+   "args": [
+    "t",
+    "life"
+   ],
+   "body": "floor((t+dt)/life)"
+  },
+  "curlX": {
+   "args": [
+    "x",
+    "y",
+    "t"
+   ],
+   "body": "5*(noise2(x,y+.1+t)-noise2(x,y-.1+t))"
+  },
+  "curlY": {
+   "args": [
+    "x",
+    "y",
+    "t"
+   ],
+   "body": "5*(noise2(x-.1,y+t)-noise2(x+.1,y+t))"
+  },
+  "turnTo": {
+   "args": [
+    "h",
+    "x",
+    "y"
+   ],
+   "body": "atan2(sin(atan2(y,x)-h),cos(atan2(y,x)-h))"
+  },
+  "plant": {
+   "args": [
+    "p",
+    "d"
+   ],
+   "body": "floor(p)+smoothstep(d,1,p%1)"
+  },
+  "footDX": {
+   "args": [
+    "p",
+    "d",
+    "s"
+   ],
+   "body": "s*(plant(p,d)-p+d/2)"
+  },
+  "lift": {
+   "args": [
+    "p",
+    "d",
+    "h"
+   ],
+   "body": "h*sin(PI*pow(clamp((p%1-d)/(1-d),0,1),.6))"
+  },
+  "bone": {
+   "args": [
+    "a",
+    "j",
+    "b",
+    "u"
+   ],
+   "body": "lerp(a,j,min(2*u,1))+max(2*u-1,0)*(b-j)"
+  },
+  "bone3": {
+   "args": [
+    "a",
+    "b",
+    "c",
+    "e",
+    "u"
+   ],
+   "body": "nth(min(floor(3*u),2),lerp(a,b,3*u),lerp(b,c,3*u-1),lerp(c,e,3*u-2))"
+  }
+ },
+ "components": {
+  "particles": {
+   "props": {
+    "collider": {
+     "kind": "path",
+     "id": "wall",
+     "path": "M0 2000 L1 2000",
+     "opacity": 0
+    },
+    "n": 60,
+    "every": 0.05,
+    "life": 3,
+    "seed": 0,
+    "x0": 320,
+    "y0": 40,
+    "x1": 320,
+    "y1": 40,
+    "speed": 200,
+    "angle": -90,
+    "spread": 30,
+    "g": 600,
+    "drag": 0.2,
+    "wind": 0,
+    "e": 0.4,
+    "mu": 0.3,
+    "size": 6,
+    "curl": 0,
+    "cscale": 0.01,
+    "grow": 0,
+    "blend": "normal",
+    "hue": 200,
+    "hue2": 200,
+    "sat": 70,
+    "light": 65,
+    "light2": 65,
+    "alpha": 1,
+    "fadein": 0.05,
+    "fadeout": 0.75
+   },
+   "nodes": [
+    "${collider}",
+    {
+     "kind": "ellipse",
+     "repeat": "${n}",
+     "stagger": "${every}",
+     "width": "=${size}*(1+${grow}*age)",
+     "height": "=${size}*(1+${grow}*age)",
+     "fill": "=hsl(lerp(${hue},${hue2},age),${sat},lerp(${light},${light2},age))",
+     "opacity": "=${alpha}*smoothstep(0,${fadein},age)*(1-smoothstep(${fadeout},1,age))",
+     "simulate": {
+      "state": {
+       "px": "=lerp(${x0},${x1},random(${seed}+index))",
+       "py": "=lerp(${y0},${y1},random(${seed}+index))",
+       "vx": "=launchX(${seed}+index,${speed},${angle},${spread})",
+       "vy": "=launchY(${seed}+index,${speed},${angle},${spread})"
+      },
+      "step": {
+       "vx": "=nth(rs,bx,launchX(sd,${speed},${angle},${spread}))",
+       "vy": "=nth(rs,by,launchY(sd,${speed},${angle},${spread}))",
+       "px": "=nth(rs,px+bx*dt+cr*mX,lerp(${x0},${x1},random(sd)))",
+       "py": "=nth(rs,py+by*dt+cr*mY,lerp(${y0},${y1},random(sd)))"
+      }
+     },
+     "vars": {
+      "age": "=(time%${life})/${life}",
+      "rs": "=pos(cycle(time,${life})-floor(time/${life}))",
+      "sd": "=${seed}+index+977*cycle(time,${life})",
+      "R": "=${size}*(1+${grow}*age)/2",
+      "fx": "=vx*(1-${drag}*dt)+(${wind}*noise2(py*.01+index*.37,time*.6)+${curl}*curlX(px*${cscale},py*${cscale},.4*time))*dt",
+      "fy": "=vy*(1-${drag}*dt)+(${g}+.3*${wind}*noise2(px*.01,time*.6+9)+${curl}*curlY(px*${cscale},py*${cscale},.4*time))*dt",
+      "qx": "=px+fx*dt",
+      "qy": "=py+fy*dt",
+      "uu": "=nearestU(wall,qx,qy)",
+      "ax": "=pointX(wall,uu)",
+      "ay": "=pointY(wall,uu)",
+      "ox": "=qx-ax",
+      "oy": "=qy-ay",
+      "dd": "=max(length(ox,oy),.001)",
+      "sg": "=side(px-ax,py-ay,ox,oy)",
+      "mX": "=sg*ox/dd",
+      "mY": "=sg*oy/dd",
+      "ct": "=pos(R-sg*dd)",
+      "al": "=fx*mX+fy*mY",
+      "j": "=ct*bounce(al,${e})",
+      "P": "=ct*grip(fy*mX-fx*mY,j,${mu},1000)",
+      "bx": "=fx+j*mX+P*mY",
+      "by": "=fy+j*mY-P*mX",
+      "cr": "=ct*max(0,R-sg*dd-j*dt)"
+     },
+     "x": "=px-R",
+     "y": "=py-R",
+     "blend": "${blend}"
+    }
+   ]
+  },
+  "ball": {
+   "props": {
+    "collider": {
+     "kind": "path",
+     "id": "wall",
+     "path": "M0 2000 L1 2000",
+     "opacity": 0
+    },
+    "r": 16,
+    "x": 100,
+    "y": 50,
+    "vx": 0,
+    "vy": 0,
+    "spin": 0,
+    "g": 900,
+    "drag": 0.05,
+    "e": 0.5,
+    "mu": 0.6,
+    "k": 0.4,
+    "fill": "#E26C58",
+    "mark": "#FFFFFF",
+    "roll": 0
+   },
+   "nodes": [
+    "${collider}",
+    {
+     "kind": "group",
+     "width": "=2*${r}",
+     "height": "=2*${r}",
+     "simulate": {
+      "state": {
+       "px": "${x}",
+       "py": "${y}",
+       "vx": "${vx}",
+       "vy": "${vy}",
+       "w": "${spin}",
+       "ang": 0
+      },
+      "step": {
+       "vx": "=bx*rr",
+       "vy": "=by*rr",
+       "px": "=px+bx*rr*dt+cr*mX",
+       "py": "=py+by*rr*dt+cr*mY",
+       "w": "=(w*(1-${drag}*dt)+P/(${k}*${r}))*rr",
+       "ang": "=(ang+w*dt*180/PI)%360"
+      }
+     },
+     "vars": {
+      "fx": "=vx*(1-${drag}*dt)",
+      "fy": "=vy*(1-${drag}*dt)+${g}*dt",
+      "qx": "=px+fx*dt",
+      "qy": "=py+fy*dt",
+      "uu": "=nearestU(wall,qx,qy)",
+      "ax": "=pointX(wall,uu)",
+      "ay": "=pointY(wall,uu)",
+      "ox": "=qx-ax",
+      "oy": "=qy-ay",
+      "dd": "=max(length(ox,oy),.001)",
+      "sg": "=side(px-ax,py-ay,ox,oy)",
+      "mX": "=sg*ox/dd",
+      "mY": "=sg*oy/dd",
+      "ct": "=pos(${r}-sg*dd)",
+      "al": "=fx*mX+fy*mY",
+      "j": "=ct*bounce(al,${e})",
+      "P": "=ct*grip(fy*mX-fx*mY-w*${r},j,${mu},${k})",
+      "bx": "=fx+j*mX+P*mY",
+      "by": "=fy+j*mY-P*mX",
+      "cr": "=ct*max(0,${r}-sg*dd-j*dt)",
+      "sp": "=max(length(bx,by),.001)",
+      "rr": "=1-ct*min(${roll}*${g}*dt,sp)/sp"
+     },
+     "x": "=px-${r}",
+     "y": "=py-${r}",
+     "rotation": "=ang",
+     "children": [
+      {
+       "kind": "ellipse",
+       "fill": "${fill}"
+      },
+      {
+       "kind": "rectangle",
+       "width": "=2*${r}",
+       "height": "=.22*${r}",
+       "y": "=.89*${r}",
+       "fill": "${mark}",
+       "opacity": 0.85
+      },
+      {
+       "kind": "ellipse",
+       "width": "=.5*${r}",
+       "height": "=.5*${r}",
+       "x": "=1.25*${r}",
+       "y": "=.3*${r}",
+       "fill": "${mark}"
+      }
+     ]
+    }
+   ]
+  },
+  "wander": {
+   "props": {
+    "collider": {
+     "kind": "path",
+     "id": "wall",
+     "path": "M0 2000 L1 2000",
+     "opacity": 0
+    },
+    "n": 30,
+    "seed": 0,
+    "x0": 40,
+    "y0": 40,
+    "x1": 600,
+    "y1": 320,
+    "cx": 320,
+    "cy": 180,
+    "rx": 290,
+    "ry": 160,
+    "speed": 70,
+    "turn": 2,
+    "look": 50,
+    "keep": 10,
+    "steer": 6,
+    "size": 14,
+    "hue": 40,
+    "huevar": 40,
+    "sat": 70,
+    "light": 60
+   },
+   "nodes": [
+    "${collider}",
+    {
+     "kind": "path",
+     "repeat": "${n}",
+     "path": "M16 5L0 0L4 5L0 10Z",
+     "width": "${size}",
+     "height": "=${size}*10/16",
+     "fill": "=hsl(${hue}+${huevar}*random(${seed}+index+900),${sat},${light})",
+     "simulate": {
+      "state": {
+       "px": "=random(${seed}+index,${x0},${x1})",
+       "py": "=random(${seed}+index+300,${y0},${y1})",
+       "h": "=random(${seed}+index+600,0,TAU)"
+      },
+      "step": {
+       "h": "=h+(${turn}*noise2(index*7.31+.5,.5*time)+${steer}*turnTo(h,dX,dY))*dt",
+       "px": "=qx+cr*mX",
+       "py": "=qy+cr*mY"
+      }
+     },
+     "vars": {
+      "sp": "=${speed}*random(${seed}+index+1200,.7,1.2)",
+      "qx": "=px+sp*cos(h)*dt",
+      "qy": "=py+sp*sin(h)*dt",
+      "uu": "=nearestU(wall,qx,qy)",
+      "ax": "=pointX(wall,uu)",
+      "ay": "=pointY(wall,uu)",
+      "ox": "=qx-ax",
+      "oy": "=qy-ay",
+      "dd": "=max(length(ox,oy),.001)",
+      "sg": "=side(px-ax,py-ay,ox,oy)",
+      "mX": "=sg*ox/dd",
+      "mY": "=sg*oy/dd",
+      "cr": "=max(0,${keep}-sg*dd)",
+      "wa": "=1-smoothstep(${keep},${keep}+${look},sg*dd)",
+      "ex": "=(${cx}-px)/${rx}",
+      "ey": "=(${cy}-py)/${ry}",
+      "wb": "=smoothstep(.75,1.05,length(ex,ey))",
+      "dX": "=cos(h)+3*wa*mX+3*wb*ex/max(length(ex,ey),.01)",
+      "dY": "=sin(h)+3*wa*mY+3*wb*ey/max(length(ex,ey),.01)"
+     },
+     "x": "=px-${size}/2",
+     "y": "=py-${size}*5/16",
+     "rotation": "=h*180/PI"
+    }
+   ]
+  },
+  "walker": {
+   "props": {
+    "ground": {
+     "kind": "path",
+     "id": "ground",
+     "path": "M-2000 300 L4000 300",
+     "opacity": 0
+    },
+    "x": 100,
+    "gy": 300,
+    "speed": 96,
+    "stride": 104,
+    "duty": 0.6,
+    "size": 120,
+    "lift": 0.07,
+    "bob": 0,
+    "lean": 4,
+    "swing": 0.12,
+    "bend": 0.15,
+    "limb": "#E8E2D6",
+    "far": "#9C968C",
+    "body": "#E8E2D6",
+    "head": "#E8E2D6"
+   },
+   "nodes": [
+    "${ground}",
+    {
+     "kind": "rectangle",
+     "id": "hip",
+     "width": 2,
+     "height": 2,
+     "opacity": 0,
+     "vars": {
+      "hx": "=${x}+${speed}*time",
+      "p0": "=abs(${speed})/${stride}*time",
+      "L": "=.52*${size}",
+      "fa": "=hx+dr*footDX(p0,${duty},${stride})",
+      "fb": "=hx+dr*footDX(p0+.5,${duty},${stride})",
+      "ga": "=pointY(ground,nearestU(ground,fa,${gy}))",
+      "gb": "=pointY(ground,nearestU(ground,fb,${gy}))",
+      "gh": "=pointY(ground,nearestU(ground,hx,${gy}))",
+      "sa": "=pos(${duty}-p0%1)",
+      "sb": "=pos(${duty}-(p0+.5)%1)",
+      "ya": "=ga-sqrt(max(.94*L*L-(fa-hx)*(fa-hx),1))-(1-sa)*99999",
+      "yb": "=gb-sqrt(max(.94*L*L-(fb-hx)*(fb-hx),1))-(1-sb)*99999",
+      "dip": "=${bob}*${size}*(sa*sin(PI*(p0%1)/${duty})+sb*sin(PI*((p0+.5)%1)/${duty}))",
+      "dr": "=${speed}/abs(${speed})"
+     },
+     "x": "=hx-1",
+     "y": "=max(max(ya,yb),gh-.97*L)-.03*${size}+dip-1"
+    },
+    {
+     "kind": "rectangle",
+     "id": "sh",
+     "width": 2,
+     "height": 2,
+     "opacity": 0,
+     "vars": {
+      "dr": "=${speed}/abs(${speed})"
+     },
+     "x": "=hip.centerX+dr*.28*${size}*sin(rad(${lean}))-1",
+     "y": "=hip.centerY-.28*${size}*cos(rad(${lean}))-1"
+    },
+    {
+     "kind": "curve",
+     "fill": "#00000000",
+     "stroke": "${far}",
+     "stroke_width": "=.06*${size}",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "vars": {
+      "dr": "=${speed}/abs(${speed})",
+      "p": "=abs(${speed})/${stride}*time+0.5",
+      "sx": "=sh.centerX",
+      "sy": "=sh.centerY",
+      "re": "=.37*${size}*(.97-.4*${bend})",
+      "ax": "=sx+dr*(${bend}*.1*${size}-${swing}*${size}*cos(TAU*p))",
+      "ay": "=sy+sqrt(max(re*re-(ax-sx)*(ax-sx),1))",
+      "ex": "=ik2X(sx,sy,ax,ay,.19*${size},.18*${size},0-dr)",
+      "ey": "=ik2Y(sx,sy,ax,ay,.19*${size},.18*${size},0-dr)"
+     },
+     "curve": {
+      "samples": 3,
+      "x": "=bone(sx,ex,ax,u)",
+      "y": "=bone(sy,ey,ay,u)"
+     }
+    },
+    {
+     "kind": "curve",
+     "fill": "#00000000",
+     "stroke": "${far}",
+     "stroke_width": "=.075*${size}",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "vars": {
+      "dr": "=${speed}/abs(${speed})",
+      "p": "=abs(${speed})/${stride}*time+0.5",
+      "hx": "=hip.centerX",
+      "hy": "=hip.centerY",
+      "fx": "=hx+dr*footDX(p,${duty},${stride})",
+      "fy": "=pointY(ground,nearestU(ground,fx,hy+.5*${size}))-.03*${size}-lift(p,${duty},${lift}*${size})",
+      "kx": "=ik2X(hx,hy,fx,fy,.26*${size},.26*${size},dr)",
+      "ky": "=ik2Y(hx,hy,fx,fy,.26*${size},.26*${size},dr)",
+      "toe": "=fx+dr*.075*${size}"
+     },
+     "curve": {
+      "samples": 4,
+      "x": "=bone3(hx,kx,fx,toe,u)",
+      "y": "=bone3(hy,ky,fy,fy,u)"
+     }
+    },
+    {
+     "kind": "curve",
+     "fill": "#00000000",
+     "stroke": "${body}",
+     "stroke_width": "=.12*${size}",
+     "stroke_cap": "round",
+     "curve": {
+      "samples": 2,
+      "x": "=lerp(hip.centerX,sh.centerX,u)",
+      "y": "=lerp(hip.centerY,sh.centerY,u)"
+     }
+    },
+    {
+     "kind": "ellipse",
+     "fill": "${head}",
+     "width": "=.13*${size}",
+     "height": "=.14*${size}",
+     "vars": {
+      "dr": "=${speed}/abs(${speed})"
+     },
+     "x": "=sh.centerX+dr*.1*${size}*sin(rad(${lean}))-.065*${size}",
+     "y": "=sh.centerY-.1*${size}*cos(rad(${lean}))-.07*${size}"
+    },
+    {
+     "kind": "curve",
+     "fill": "#00000000",
+     "stroke": "${limb}",
+     "stroke_width": "=.075*${size}",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "vars": {
+      "dr": "=${speed}/abs(${speed})",
+      "p": "=abs(${speed})/${stride}*time+0",
+      "hx": "=hip.centerX",
+      "hy": "=hip.centerY",
+      "fx": "=hx+dr*footDX(p,${duty},${stride})",
+      "fy": "=pointY(ground,nearestU(ground,fx,hy+.5*${size}))-.03*${size}-lift(p,${duty},${lift}*${size})",
+      "kx": "=ik2X(hx,hy,fx,fy,.26*${size},.26*${size},dr)",
+      "ky": "=ik2Y(hx,hy,fx,fy,.26*${size},.26*${size},dr)",
+      "toe": "=fx+dr*.075*${size}"
+     },
+     "curve": {
+      "samples": 4,
+      "x": "=bone3(hx,kx,fx,toe,u)",
+      "y": "=bone3(hy,ky,fy,fy,u)"
+     }
+    },
+    {
+     "kind": "curve",
+     "fill": "#00000000",
+     "stroke": "${limb}",
+     "stroke_width": "=.06*${size}",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "vars": {
+      "dr": "=${speed}/abs(${speed})",
+      "p": "=abs(${speed})/${stride}*time+0",
+      "sx": "=sh.centerX",
+      "sy": "=sh.centerY",
+      "re": "=.37*${size}*(.97-.4*${bend})",
+      "ax": "=sx+dr*(${bend}*.1*${size}-${swing}*${size}*cos(TAU*p))",
+      "ay": "=sy+sqrt(max(re*re-(ax-sx)*(ax-sx),1))",
+      "ex": "=ik2X(sx,sy,ax,ay,.19*${size},.18*${size},0-dr)",
+      "ey": "=ik2Y(sx,sy,ax,ay,.19*${size},.18*${size},0-dr)"
+     },
+     "curve": {
+      "samples": 3,
+      "x": "=bone(sx,ex,ax,u)",
+      "y": "=bone(sy,ey,ay,u)"
+     }
+    }
+   ]
+  }
+ }
+}

@@ -1,9 +1,11 @@
 //! Local motion. Ballistics are analytic and chains retain only the last complete tick.
+use crate::expression::Bounds;
 use crate::scene::{MAX_COORDINATE, SIGNED, Sample, Value};
 use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use skia_safe::Point;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +22,51 @@ pub struct Ballistic {
     #[serde(default)]
     #[schemars(range(min = 0, max = 1))]
     pub restitution: f32,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    /// Node-local seconds. Freeze x/y here and inherit their incoming velocity in pixels/s.
+    #[schemars(extend("exclusiveMinimum" = 0))]
+    pub at: f64,
+    pub velocity: Option<[Value; 2]>,
+    #[serde(default)]
+    pub acceleration: [Value; 2],
+    #[schemars(range(min = 0))]
+    pub floor: Option<f32>,
+    #[serde(default)]
+    #[schemars(range(min = 0, max = 1))]
+    pub restitution: f32,
+}
+
+impl Release {
+    pub(crate) fn flight(&self, n: &crate::scene::Node, t: Sample) -> Result<Ballistic> {
+        ensure!(
+            self.at > 0. && self.at < t.duration,
+            "release.at must be inside the node duration"
+        );
+        // One-sided difference keeps a change of direction after release out of the launch.
+        let speed = |v: &Value| {
+            let h = self.at.min(0.003) / 3.;
+            let sample = |i: f64| v.precise(t.at(self.at - i * h));
+            Value::Constant(
+                ((5. * sample(1.) - 8. * sample(2.) + 3. * sample(3.)) / (2. * h)) as f32,
+            )
+        };
+        let fixed = |v: &Value| Ballistic::fixed(v, t).map(|x| Value::Constant(x as f32));
+        let b = Ballistic {
+            velocity: match &self.velocity {
+                Some([x, y]) => [fixed(x)?, fixed(y)?],
+                None => [speed(&n.x), speed(&n.y)],
+            },
+            acceleration: [fixed(&self.acceleration[0])?, fixed(&self.acceleration[1])?],
+            floor: self.floor,
+            restitution: self.restitution,
+        };
+        b.validate(t)?;
+        Ok(b)
+    }
 }
 
 impl Ballistic {
@@ -89,31 +136,67 @@ impl Ballistic {
             let (impact, speed) = Self::contact(vy, ay, floor)
                 .ok_or_else(|| anyhow::anyhow!("invalid floor contact"))?;
             y = floor;
-            let bounce = f64::from(self.restitution);
-            let period = 2. * speed * bounce / ay;
-            let elapsed = time - impact;
-            if period > 0. && elapsed > 0. {
-                // Subsequent flight durations form a geometric series.
-                let (flight, phase) = if bounce == 1. {
-                    (period, elapsed % period)
-                } else {
-                    let total = period / (1. - bounce);
-                    if elapsed >= total {
-                        (0., 0.)
-                    } else {
-                        let n = ((-elapsed / total).ln_1p() / bounce.ln()).floor();
-                        let log = n * bounce.ln();
-                        (period * log.exp(), elapsed + total * log.exp_m1())
-                    }
-                };
-                y -= 0.5 * ay * phase.clamp(0., flight) * (flight - phase).max(0.);
-            }
+            let (flight, phase) = rebound(time - impact, speed, ay, self.restitution);
+            y -= 0.5 * ay * phase.clamp(0., flight) * (flight - phase).max(0.);
         }
         ensure!(
             x.abs().max(y.abs()) <= f64::from(MAX_COORDINATE) && x.is_finite() && y.is_finite(),
             "ballistic displacement exceeds coordinate limit"
         );
         Ok(Point::new(x as f32, y as f32))
+    }
+
+    pub(crate) fn floor_clock(&self, t: Sample) -> Option<Contact> {
+        let [vy, ay] = [&self.velocity[1], &self.acceleration[1]].map(|v| v.sample(t).into());
+        Some(Contact {
+            shift: 0.,
+            vy,
+            ay,
+            floor: self.floor?.into(),
+            restitution: self.restitution,
+        })
+    }
+}
+
+// Seconds after the first contact give the current flight's duration and the
+// time into it. Later flight durations form a geometric series.
+fn rebound(elapsed: f64, speed: f64, ay: f64, restitution: f32) -> (f64, f64) {
+    let bounce = f64::from(restitution);
+    let period = 2. * speed * bounce / ay;
+    if period <= 0. || elapsed <= 0. {
+        return (0., elapsed);
+    }
+    if bounce == 1. {
+        return (period, elapsed % period);
+    }
+    let total = period / (1. - bounce);
+    if elapsed >= total {
+        return (0., elapsed - total);
+    }
+    let log = ((-elapsed / total).ln_1p() / bounce.ln()).floor() * bounce.ln();
+    (period * log.exp(), elapsed + total * log.exp_m1())
+}
+
+/// The floor of the nearest ballistic node. Its clock is local time plus shift.
+#[derive(Clone, Copy)]
+pub(crate) struct Contact {
+    shift: f64,
+    vy: f64,
+    ay: f64,
+    floor: f64,
+    restitution: f32,
+}
+impl Contact {
+    pub(crate) fn delay(self, start: f64) -> Self {
+        Self { shift: self.shift + start, ..self }
+    }
+    /// Seconds since the latest floor contact, negative before the first.
+    pub(crate) fn since(self, seconds: f64) -> f64 {
+        let Some((first, speed)) = Ballistic::contact(self.vy, self.ay, self.floor) else {
+            return f64::NAN;
+        };
+        let elapsed = seconds + self.shift - first;
+        if elapsed < 0. { elapsed } else { rebound(elapsed, speed, self.ay, self.restitution).1 }
     }
 }
 
@@ -168,12 +251,7 @@ impl Rope {
                 ensure!(length > 0., "rope needs distinct consecutive points");
                 rest.push((length, axis));
             }
-            *state = Some(Box::new(Chain {
-                tick: 0,
-                prev: points.clone(),
-                points,
-                rest,
-            }));
+            *state = Some(Box::new(Chain { tick: 0, prev: points.clone(), points, rest }));
         }
         let chain = state.as_mut().unwrap();
         let mut next = Vec::with_capacity(chain.points.len());
@@ -248,10 +326,83 @@ impl Rope {
             }
         }
         ensure!(
-            p.iter()
-                .all(|q| q.x.abs() <= MAX_COORDINATE && q.y.abs() <= MAX_COORDINATE),
+            p.iter().all(|q| q.x.abs() <= MAX_COORDINATE && q.y.abs() <= MAX_COORDINATE),
             "rope exceeds coordinate limit"
         );
         Ok(())
+    }
+}
+
+/// State stepped at 120 Hz. A rule reads the previous tick and sibling geometry at its current pose.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Simulate {
+    /// One to eight named values and where each starts. This node's expressions read them by name.
+    pub state: BTreeMap<String, Value>,
+    /// The next value of a state after one tick of `dt` seconds. A state without a rule holds.
+    #[serde(default)]
+    pub step: BTreeMap<String, Value>,
+}
+pub(crate) struct Stepper {
+    tick: u32,
+    state: [f64; 8],
+}
+impl Simulate {
+    pub(crate) fn validate(&self, t: Sample) -> Result<()> {
+        ensure!(
+            (1..=8).contains(&self.state.len()) && t.duration <= 120.,
+            "simulate supports 1 to 8 states and 120 seconds per clip"
+        );
+        for (name, slot) in self.state.keys().zip(self.initial(t)) {
+            ensure!(slot.abs() <= f64::from(MAX_COORDINATE), "simulate.state.{name} is invalid");
+        }
+        let unknown = self.step.keys().find(|k| !self.state.contains_key(*k));
+        ensure!(unknown.is_none(), "simulate.step.{} has no state", unknown.unwrap());
+        Ok(())
+    }
+    pub(crate) fn initial(&self, t: Sample) -> [f64; 8] {
+        let mut state = [f64::NAN; 8];
+        for (slot, v) in state.iter_mut().zip(self.state.values()) {
+            let mut start = t.at(0.);
+            start.state = [f64::NAN; 8];
+            *slot = read(v, start, None);
+        }
+        state
+    }
+    /// Replay from the start after a backward seek. Commit only complete, valid ticks.
+    pub(crate) fn advance(
+        &self,
+        t: Sample,
+        bounds: &Bounds,
+        held: &mut Option<Stepper>,
+    ) -> Result<[f64; 8]> {
+        let tick = t.frame(HZ);
+        if held.as_ref().is_none_or(|s| s.tick > tick) {
+            *held = Some(Stepper { tick: 0, state: self.initial(t) });
+        }
+        let s = held.as_mut().unwrap();
+        while s.tick < tick {
+            let mut at = t.at(f64::from(s.tick) / f64::from(HZ));
+            at.state = s.state;
+            let mut next = s.state;
+            for (slot, name) in next.iter_mut().zip(self.state.keys()) {
+                if let Some(rule) = self.step.get(name) {
+                    *slot = read(rule, at, Some(bounds));
+                    ensure!(
+                        slot.abs() <= f64::from(MAX_COORDINATE),
+                        "simulate.step.{name} is invalid at {}s",
+                        at.seconds
+                    );
+                }
+            }
+            (s.state, s.tick) = (next, s.tick + 1);
+        }
+        Ok(s.state)
+    }
+}
+fn read(v: &Value, t: Sample, bounds: Option<&Bounds>) -> f64 {
+    match v {
+        Value::Expression(e) => e.evaluate(t, bounds),
+        _ => v.sample(t).into(),
     }
 }

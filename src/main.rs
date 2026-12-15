@@ -23,9 +23,7 @@ fn main() -> ExitCode {
         Ok(out.flush()?)
     });
     if let Err(error) = result
-        && !error
-            .downcast_ref::<io::Error>()
-            .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+        && !error.downcast_ref::<io::Error>().is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
     {
         eprintln!("{}", json!({"ok":false,"error":format!("{error:#}")}));
         return ExitCode::FAILURE;
@@ -76,19 +74,14 @@ fn run(out: &mut impl Write) -> Result<Value> {
             (*input, Some(*output), None)
         }
         ["frame", input, index, output] => {
-            let index = index
-                .parse::<u32>()
-                .context("expected a zero-based frame index")?;
+            let index = index.parse::<u32>().context("expected a zero-based frame index")?;
             (*input, Some(*output), Some(index))
         }
         _ => bail!(USAGE),
     };
     let path = Path::new(input);
     let (document, base): (Value, _) = if input == "-" {
-        (
-            serde_json::from_reader(io::stdin().lock()).context("parse JSON")?,
-            Path::new("."),
-        )
+        (serde_json::from_reader(io::stdin().lock()).context("parse JSON")?, Path::new("."))
     } else {
         let data = fs::read(path).with_context(|| format!("read {input}"))?;
         (
@@ -130,24 +123,16 @@ fn run(out: &mut impl Write) -> Result<Value> {
         scene.select(from.unwrap_or(0.), to.unwrap_or(scene.duration))?;
     }
     let mut backend = None;
-    let (width, height, fps, frames) = (
-        scene.width,
-        scene.height,
-        scene.fps,
-        scene.output_frames().len(),
-    );
+    let (width, height, fps, frames) =
+        (scene.width, scene.height, scene.fps, scene.output_frames().len());
     if let Some(output) = output {
         let path = Path::new(output);
         let extension = if index.is_some() { "png" } else { "mp4" };
         ensure!(
-            path.extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension)),
+            path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension)),
             "expected .{extension} output"
         );
-        ensure!(
-            !path.exists() && !path.is_symlink(),
-            "output already exists: {output}"
-        );
+        ensure!(!path.exists() && !path.is_symlink(), "output already exists: {output}");
         if let Some(i) = index {
             if i < scene.frames() {
                 scene.select(

@@ -42,12 +42,7 @@ impl Backend {
 }
 
 pub(crate) fn rgba_info(width: u32, height: u32, alpha: sk::AlphaType) -> sk::ImageInfo {
-    sk::ImageInfo::new(
-        (width as i32, height as i32),
-        sk::ColorType::RGBA8888,
-        alpha,
-        None,
-    )
+    sk::ImageInfo::new((width as i32, height as i32), sk::ColorType::RGBA8888, alpha, None)
 }
 
 #[cfg(target_os = "macos")]
@@ -83,13 +78,7 @@ pub fn render_mp4_backend(scene: &Scene, base: &Path, output: &Path) -> Result<&
     }
     #[cfg(not(target_os = "macos"))]
     let _ = mode;
-    let mut renderer = Renderer::with_mode(scene, base, Backend::Cpu)?;
-    let mut encoder = media::Encoder::new(output, base, scene)?;
-    for i in scene.output_frames() {
-        encoder.write(renderer.frame(i).with_context(|| format!("frame {i}"))?)?;
-        scene.report(i);
-    }
-    encoder.finish()?;
+    media::encode_cpu(scene, base, output)?;
     Ok("cpu-libx264")
 }
 
@@ -107,8 +96,6 @@ pub fn frame_png_backend(
     let info = rgba_info(scene.width, scene.height, sk::AlphaType::Premul);
     let image = sk::images::raster_from_data(&info, sk::Data::new_copy(rgba), info.min_row_bytes())
         .context("make frame image")?;
-    let encoded = image
-        .encode(None, sk::EncodedImageFormat::PNG, None)
-        .context("encode PNG")?;
+    let encoded = image.encode(None, sk::EncodedImageFormat::PNG, None).context("encode PNG")?;
     Ok((encoded.as_bytes().to_vec(), renderer.backend()))
 }

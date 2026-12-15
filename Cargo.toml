@@ -12,6 +12,7 @@ schemars = "1"
 roxmltree = "0.21"
 # src/svg.rs borrows RCHandle's pinned pointer representation for ID lookup.
 skia-bindings = { version = "=0.90.0", default-features = false }
+rapier2d = { version = "0.36.1", features = ["enhanced-determinism"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 skia-safe = { version = "=0.90.0", features = ["metal", "svg", "textlayout", "webp"] }

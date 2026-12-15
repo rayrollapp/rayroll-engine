@@ -1,5 +1,5 @@
 //! A bounded, arithmetic-only expression language. Parse once, sample without allocation.
-use crate::director::{Library, walk};
+use crate::director::Library;
 use crate::paths::Measured;
 use crate::scene::Sample;
 use anyhow::{Context, Result, bail, ensure};
@@ -8,13 +8,17 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
 use skia_safe::{Point, Rect};
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(try_from = "String")]
 #[schemars(with = "String")]
-pub struct Expression(String, Box<[Term]>, bool, Box<[Target]>);
+pub struct Expression(String, Box<[Term]>, bool, Box<[Target]>, bool);
 
-pub(crate) type Bounds<'a> = std::collections::HashMap<String, (Rect, Point, Option<&'a Measured>)>;
+pub(crate) type Bounds<'a> =
+    std::collections::HashMap<String, (Rect, Point, Option<&'a Measured>, Joints)>;
+/// A rig's bone matrices from rig units to the parent coordinates, with each pivot.
+pub(crate) type Joints = BTreeMap<String, (skia_safe::Matrix, Point)>;
 /// Sibling ID and whether the expression needs its measured path.
 pub(crate) type Target = (String, bool);
 
@@ -29,12 +33,21 @@ enum Term {
     Number(f64),
     Slot(usize),
     Field(Box<str>, fn(Rect, Point) -> f32),
-    Path(Box<str>, Box<(Term, Reader)>),
+    Path(Box<str>, Box<(Term, Reader, Option<Term>)>),
+    /// boneX or boneY of a sibling's bone, at its pivot or a rig-space point.
+    Bone(Box<BoneRead>, bool),
     Variable(fn(&Sample) -> f64),
+    /// A simulate state by slot. Director lowers authored names to s0..s7.
+    State(usize),
     Call(Builtin, Box<[Term]>),
+    /// nth(i, v0, v1, ...) evaluates only the chosen value.
+    Nth(Box<[Term]>),
     /// The parser's message, reported at validation with the node's location.
     Invalid(String),
 }
+
+/// Sibling ID, bone name and an optional rig-space point.
+type BoneRead = (Box<str>, Box<str>, Option<[Term; 2]>);
 
 fn splitmix(seed: u64) -> u64 {
     let mut z = seed.wrapping_add(0x9e3779b97f4a7c15);
@@ -81,15 +94,17 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
     }
 }
 
-type Reader = fn(&Measured, f32) -> Result<f64>;
+type Reader = fn(&Measured, f64, f64) -> Result<f64>;
 fn reader(name: &str) -> Option<Reader> {
     Some(match name {
-        "pointX" => |p, u| Ok(p.position(u)?.0.x.into()),
-        "pointY" => |p, u| Ok(p.position(u)?.0.y.into()),
-        "normalX" => |p, u| Ok((-p.position(u)?.1.y).into()),
-        "normalY" => |p, u| Ok(p.position(u)?.1.x.into()),
-        "tangentAngle" => |p, u| Ok(p.at(u, true)?.1.into()),
-        "pathLength" => |p, _| Ok(p.length),
+        "pointX" => |p, u, _| Ok(p.position(u)?.0.x.into()),
+        "pointY" => |p, u, _| Ok(p.position(u)?.0.y.into()),
+        "normalX" => |p, u, _| Ok((-p.position(u)?.1.y).into()),
+        "normalY" => |p, u, _| Ok(p.position(u)?.1.x.into()),
+        "tangentAngle" => |p, u, _| Ok(p.at(u, true)?.1.into()),
+        "pathLength" => |p, _, _| Ok(p.length),
+        "nearestU" => |p, x, y| Ok(p.nearest(Point::new(x as f32, y as f32))?.0),
+        "distanceToPath" => |p, x, y| Ok(p.nearest(Point::new(x as f32, y as f32))?.1),
         _ => return None,
     })
 }
@@ -111,11 +126,7 @@ fn ik2([ax, ay, bx, by, a, b, bend]: [f64; 7], y: bool) -> f64 {
         (d + (a - b) / d * (a + b)) * 0.5
     };
     let across = ((a - along) * (a + along)).max(0.).sqrt().copysign(bend);
-    if y {
-        ay + ty * along - tx * across
-    } else {
-        ax + tx * along + ty * across
-    }
+    if y { ay + ty * along - tx * across } else { ax + tx * along + ty * across }
 }
 
 type Builtin = fn([f64; 7]) -> f64;
@@ -149,11 +160,7 @@ fn builtin(name: &str, arity: usize) -> Option<Builtin> {
         ("cross", 4) => |[x, y, a, b, ..]| x * b - y * a,
         ("lerp", 3) => |[a, b, t, ..]| lerp(a, b, t),
         ("random", 3) => |[s, a, b, ..]| {
-            if a <= b {
-                lerp(a, b, random(s))
-            } else {
-                f64::NAN
-            }
+            if a <= b { lerp(a, b, random(s)) } else { f64::NAN }
         },
         ("clamp", 3) => |[x, a, b, ..]| if a <= b { x.clamp(a, b) } else { f64::NAN },
         ("smoothstep", 3) => |[a, b, x, ..]| {
@@ -175,18 +182,29 @@ impl Term {
             Self::Slot(i) => slots[*i],
             Self::Field(id, get) => bounds
                 .and_then(|b| b.get(id.as_ref()))
-                .map_or(f64::NAN, |&(r, p, _)| get(r, p).into()),
+                .map_or(f64::NAN, |(r, p, ..)| get(*r, *p).into()),
             Self::Path(id, call) => {
-                let u = call.0.eval(t, bounds, slots);
-                let Some((_, _, Some(path))) = bounds.and_then(|b| b.get(id.as_ref())) else {
+                let x = call.0.eval(t, bounds, slots);
+                let y = call.2.as_ref().map_or(0., |v| v.eval(t, bounds, slots));
+                let Some((_, _, Some(path), _)) = bounds.and_then(|b| b.get(id.as_ref())) else {
                     return f64::NAN;
                 };
-                if !u.is_finite() {
+                if !x.is_finite() || !y.is_finite() {
                     return f64::NAN;
                 }
-                call.1(path, u.clamp(0., 1.) as f32).unwrap_or(f64::NAN)
+                let x = if call.2.is_some() { x } else { x.clamp(0., 1.) };
+                call.1(path, x, y).unwrap_or(f64::NAN)
+            }
+            Self::Bone(read, y) => {
+                let (id, bone, at) = &**read;
+                let joint = bounds.and_then(|b| b.get(id.as_ref())?.3.get(bone.as_ref()));
+                let Some((m, pivot)) = joint else { return f64::NAN };
+                let at = at.as_ref().map(|[x, y]| [x, y].map(|v| v.eval(t, bounds, slots) as f32));
+                let p = m.map_point(at.map_or(*pivot, |[x, y]| Point::new(x, y)));
+                f64::from(if *y { p.y } else { p.x })
             }
             Self::Variable(f) => f(t),
+            Self::State(i) => t.state[*i],
             Self::Call(f, args) => {
                 let mut values = [0.; 7];
                 for (i, arg) in args.iter().enumerate() {
@@ -196,6 +214,14 @@ impl Term {
                     }
                 }
                 f(values)
+            }
+            Self::Nth(args) => {
+                let i = args[0].eval(t, bounds, slots).floor();
+                if i >= 0. && i < (args.len() - 1) as f64 {
+                    args[1 + i as usize].eval(t, bounds, slots)
+                } else {
+                    f64::NAN
+                }
             }
             Self::Invalid(_) => f64::NAN,
         };
@@ -237,6 +263,16 @@ impl Expression {
         self.2 && self.targets().is_empty()
     }
 
+    /// Explain a value that needs a floor contact outside its scope.
+    pub(crate) fn scoped(&self, t: &Sample) -> Result<()> {
+        let shown = if self.0.is_empty() { String::new() } else { format!(" in {:?}", self.0) };
+        ensure!(
+            !self.4 || t.bounce.is_some(),
+            "bounceTime{shown} requires ballistic.floor on this node or an ancestor"
+        );
+        Ok(())
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         ensure!(
             self.targets().is_empty(),
@@ -268,13 +304,13 @@ impl Expression {
         // Keep syntax errors until validation can report the node and field.
         let mut parsed = Self::program(&source[1..], curve, false).unwrap_or_else(|e| {
             let invalid = Box::new([Term::Invalid(e.to_string())]);
-            Self(String::new(), invalid, false, Box::new([]))
+            Self(String::new(), invalid, false, Box::new([]), false)
         });
         parsed.0 = source;
         Ok(parsed)
     }
     pub(crate) fn program(body: &str, curve: bool, hsl: bool) -> Result<Self> {
-        check_size(body.len() + 1)?;
+        ensure!(body.len() < 16384, "compiled expression exceeds 16384 bytes");
         let mut p = Parser::new(body, curve, 0);
         let mut terms = vec![p.statement()?];
         while p.eat(';') {
@@ -282,48 +318,45 @@ impl Expression {
             p.slots = terms.len();
             terms.push(p.statement()?);
         }
+        if p.slots == 0 {
+            check_size(body.len() + 1)?;
+        }
         if hsl {
             for _ in 0..2 {
                 ensure!(p.eat(','), "expected hsl(h,s,l)");
                 terms.push(p.statement()?);
             }
-            ensure!(
-                p.targets.is_empty(),
-                "spatial references unavailable in colors"
-            );
+            ensure!(p.targets.is_empty(), "spatial references unavailable in colors");
         }
         ensure!(p.input.trim().is_empty(), "unexpected input {:?}", p.input);
-        Ok(Self(String::new(), terms.into(), p.timed, p.targets.into()))
+        Ok(Self(String::new(), terms.into(), p.timed, p.targets.into(), p.bounce))
     }
 }
 
 fn check_size(bytes: usize) -> Result<()> {
-    ensure!(
-        bytes <= 1024,
-        "expression too long ({bytes} bytes, limit 1024)"
-    );
+    ensure!(bytes <= 1024, "expression too long ({bytes} bytes, limit 1024)");
     Ok(())
 }
 
+// Ranges are measured back from the end of the parser input. Child uses precede callers.
+type Use<'a> = (&'a str, usize, usize, Option<Vec<(usize, usize)>>);
 #[derive(Default)]
 struct Parser<'a> {
     input: &'a str,
     count: usize,
     timed: bool,
+    bounce: bool,
     curve: bool,
     targets: Vec<Target>,
     slots: usize,
     depth: usize,
+    author: Option<(&'a Library, &'a Scope<'a>)>,
+    uses: Vec<Use<'a>>,
 }
 
 impl<'a> Parser<'a> {
     fn new(input: &'a str, curve: bool, slots: usize) -> Self {
-        Self {
-            input,
-            curve,
-            slots,
-            ..Self::default()
-        }
+        Self { input, curve, slots, ..Self::default() }
     }
 
     // References cost one term. Charge each shared definition separately.
@@ -332,14 +365,9 @@ impl<'a> Parser<'a> {
         self.count = 0;
         let term = self.expr(0)?;
         if self.count > 96 {
-            let shown: String = source[..source.len() - self.input.len()]
-                .chars()
-                .take(50)
-                .collect();
-            bail!(
-                "expression exceeds 96 terms ({} terms in {shown:?})",
-                self.count
-            );
+            let shown: String =
+                source[..source.len() - self.input.len()].chars().take(50).collect();
+            bail!("expression exceeds 96 terms ({} terms in {shown:?})", self.count);
         }
         Ok(term)
     }
@@ -416,7 +444,17 @@ impl<'a> Parser<'a> {
             ));
         }
         if !self.eat('(') {
-            self.timed |= matches!(name, "time" | "progress");
+            if self.author.is_some_and(|(_, scope)| scope.contains_key(name)) {
+                self.uses.push((name, start.len(), start.len() - name.len(), None));
+                return Ok(Term::Number(0.));
+            }
+            let state =
+                name.strip_prefix('s').and_then(|i| i.parse().ok()).filter(|i: &usize| *i < 8);
+            self.timed |= matches!(name, "time" | "progress" | "bounceTime") || state.is_some();
+            if let Some(i) = state {
+                return Ok(Term::State(i));
+            }
+            self.bounce |= name == "bounceTime";
             return Ok(Term::Variable(match name {
                 "u" if self.curve => |t| t.u,
                 "sourceX" if self.curve => |t| t.source.x.into(),
@@ -431,14 +469,34 @@ impl<'a> Parser<'a> {
                 "time" => |t| t.seconds,
                 "duration" => |t| t.duration,
                 "progress" => |t| t.seconds / t.duration,
+                "bounceTime" => |t| t.bounce.map_or(f64::NAN, |c| c.since(t.seconds)),
                 "width" => |t| t.canvas.0 as f64,
                 "height" => |t| t.canvas.1 as f64,
                 "index" => |t| t.instance[0] as f64,
                 "count" => |t| t.instance[1] as f64,
+                "dt" => |_| 1. / 120.,
                 "PI" => |_| std::f64::consts::PI,
                 "TAU" => |_| std::f64::consts::TAU,
                 _ => bail!("unknown variable {name:?}"),
             }));
+        }
+        if matches!(name, "boneX" | "boneY") {
+            self.input = self.input.trim_start();
+            let id = self.token(ident);
+            ensure!(valid(id) && self.eat(','), "{name} requires a sibling ID and a bone name");
+            self.input = self.input.trim_start();
+            let bone = self.token(ident);
+            ensure!(!bone.is_empty(), "{name} requires a bone name made of letters, digits or _");
+            let at = if self.eat(',') {
+                let x = self.expr(0)?;
+                ensure!(self.eat(','), "{name} requires both x and y of a rig point");
+                Some([x, self.expr(0)?])
+            } else {
+                None
+            };
+            ensure!(self.eat(')'), "expected ) after {name} arguments");
+            self.targets.push((id.into(), false));
+            return Ok(Term::Bone(Box::new((id.into(), bone.into(), at)), name == "boneY"));
         }
         if let Some(read) = reader(name) {
             self.input = self.input.trim_start();
@@ -448,11 +506,35 @@ impl<'a> Parser<'a> {
             let u = if name == "pathLength" {
                 Term::Number(0.)
             } else {
-                ensure!(self.eat(','), "{name} requires a distance fraction");
+                ensure!(self.eat(','), "{name} requires coordinates or a distance fraction");
                 self.expr(0)?
             };
+            let y = if matches!(name, "nearestU" | "distanceToPath") {
+                ensure!(self.eat(','), "{name} requires x and y");
+                Some(self.expr(0)?)
+            } else {
+                None
+            };
             ensure!(self.eat(')'), "expected ) after {name} arguments");
-            return Ok(Term::Path(id.into(), Box::new((u, read))));
+            return Ok(Term::Path(id.into(), Box::new((u, read, y))));
+        }
+        if self.author.is_some_and(|(lib, _)| lib.functions.contains_key(name)) {
+            let mut args = vec![];
+            if !self.eat(')') {
+                loop {
+                    let from = self.input.len();
+                    let count = self.count;
+                    self.statement()?;
+                    self.count = count;
+                    args.push((from, self.input.len()));
+                    if !self.eat(',') {
+                        break;
+                    }
+                }
+                ensure!(self.eat(')'), "invalid arguments for {name}");
+            }
+            self.uses.push((name, start.len(), self.input.len(), Some(args)));
+            return Ok(Term::Number(0.));
         }
         let mut args = vec![self.expr(0)?];
         while self.eat(',') {
@@ -460,6 +542,9 @@ impl<'a> Parser<'a> {
         }
         ensure!(self.eat(')'), "missing )");
         let n = args.len();
+        if name == "nth" && n > 1 {
+            return Ok(Term::Nth(args.into_boxed_slice()));
+        }
         let call = builtin(name, n).with_context(|| {
             format!("unknown function or wrong argument count: {name}({n} arguments)")
         })?;
@@ -497,27 +582,19 @@ pub struct Function {
 fn ident(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
-fn callee(prefix: &str) -> &str {
-    prefix.trim_end().rsplit(|c| !ident(c)).next().unwrap()
-}
 fn valid(s: &str) -> bool {
     !s.is_empty() && !s.starts_with(|c: char| c.is_ascii_digit()) && s.chars().all(ident)
 }
 fn available(name: &str) -> bool {
-    // Keep the original reserved names. Libraries expand before newer built-ins.
-    const RESERVED: &[&str] = &[
-        "hsl", "sin", "cos", "tan", "abs", "sqrt", "floor", "ceil", "round", "noise", "min", "max",
-        "pow", "atan2", "noise2",
-    ];
-    valid(name) && !RESERVED.contains(&name)
+    valid(name)
+        && !matches!(name, "hsl" | "nth" | "boneX" | "boneY")
+        && reader(name).is_none()
+        && !(0..=7).any(|n| builtin(name, n).is_some())
 }
 impl Function {
     pub(crate) fn validate(&self, name: &str, lib: &Library) -> Result<()> {
         ensure!(available(name), "invalid or reserved function {name}");
-        ensure!(
-            self.args.len() <= 96 && self.body.len() <= 1024,
-            "oversized function {name}"
-        );
+        ensure!(self.args.len() <= 96 && self.body.len() <= 1024, "oversized function {name}");
         for (i, arg) in self.args.iter().enumerate() {
             ensure!(
                 valid(arg) && !self.args[..i].contains(arg),
@@ -525,7 +602,7 @@ impl Function {
             );
         }
         let probe = format!("={name}({})", vec!["1"; self.args.len()].join(","));
-        lib.check_math(&probe, &Scope::new())
+        lib.program(&probe, &Scope::new(), Some(true)).map(|_| ())
     }
 }
 type Scope<'a> = BTreeMap<&'a str, String>;
@@ -534,6 +611,8 @@ type Scope<'a> = BTreeMap<&'a str, String>;
 // argument occupies slot zero, so serialization never duplicates its tree.
 #[derive(Default)]
 struct Bindings {
+    curve: bool,
+    capture: Scope<'static>,
     code: Vec<String>,
     memo: BTreeMap<String, Option<String>>,
 }
@@ -567,56 +646,46 @@ impl Bindings {
         Ok(slot)
     }
     fn lower(&mut self, lib: &Library, s: &str, scope: &Scope) -> Result<String> {
-        check_size(s.len())?;
-        let mut out = String::new();
-        let mut start = 0;
-        // Keep sibling IDs and fields literal, even when shadowed by a parameter.
-        for word in s.split_inclusive(|c| !ident(c)) {
-            let token = word.trim_end_matches(|c| !ident(c));
-            let prefix = s[..start].trim_end();
-            let rest = s[start + token.len()..].trim_start();
-            if let Some(body) = scope.get(token)
-                && !prefix.ends_with('.')
-                && !prefix.strip_suffix('(').is_some_and(|s| {
-                    let name = callee(s);
-                    reader(name).is_some() && !lib.functions.contains_key(name)
-                })
-                && !rest.starts_with(['.', '('])
-            {
-                out.push_str(&self.bind(lib, token, body, scope)?);
-                out.push_str(&word[token.len()..]);
+        let mut p = Parser::new(s, self.curve, 0);
+        p.author = Some((lib, scope));
+        p.statement()?;
+        while p.eat(',') {
+            p.statement()?;
+        }
+        ensure!(p.input.is_empty(), "unexpected input {:?}", p.input);
+        let mut edits: Vec<(usize, usize, String)> = vec![];
+        let rewrite = |from: usize, to: usize, edits: &mut Vec<(usize, usize, String)>| {
+            let mut text = s[s.len() - from..s.len() - to].to_owned();
+            while edits.last().is_some_and(|e| e.0 <= from && e.1 >= to) {
+                let (a, b, v) = edits.pop().unwrap();
+                text.replace_range(from - a..from - b, &v);
+            }
+            text
+        };
+        for (name, start, end, args) in p.uses {
+            let value = if let Some(args) = args {
+                let f = &lib.functions[name];
+                ensure!(
+                    args.len() == f.args.len(),
+                    "invalid arguments for {name}, expected {}",
+                    f.args.len()
+                );
+                let mut params = self.capture.clone();
+                for (param, (a, b)) in f.args.iter().zip(args).rev() {
+                    params.insert(param, self.slot(&rewrite(a, b, &mut edits))?);
+                }
+                ensure!(!f.body.contains(['@', ';']), "invalid function body");
+                let body = f.body.strip_prefix('=').unwrap_or(&f.body);
+                self.bind(lib, &format!("{name}{params:?}"), body, &params)
+                    .with_context(|| format!("function {name}: {body:?}"))?
             } else {
-                out.push_str(word);
-            }
-            start += word.len();
+                let body = &scope[name];
+                self.bind(lib, name, body, scope)
+                    .with_context(|| format!("vars.{name}: ={body}"))?
+            };
+            edits.push((start, end, value));
         }
-        // Reduce innermost calls. Only references cross the function boundary.
-        while let Some((pos, name, f)) = out.rmatch_indices('(').find_map(|(pos, _)| {
-            let name = callee(&out[..pos]);
-            Some((pos, name, lib.functions.get(name)?))
-        }) {
-            let mut p = Parser::new(&out[pos + 1..], true, self.code.len());
-            let mut args = Scope::new();
-            for param in &f.args {
-                ensure!(args.is_empty() || p.eat(','), "missing argument for {name}");
-                let rest = p.input;
-                p.statement()
-                    .with_context(|| format!("{name} argument {param}"))?;
-                args.insert(param, self.slot(&rest[..rest.len() - p.input.len()])?);
-            }
-            ensure!(p.eat(')'), "invalid arguments for {name}");
-            let start = out[..pos].trim_end().len() - name.len();
-            let end = out.len() - p.input.len();
-            ensure!(
-                !p.input.starts_with(|c: char| c.is_ascii_digit()),
-                "missing operator after {name}"
-            );
-            let body = f.body.strip_prefix('=').unwrap_or(&f.body);
-            ensure!(!body.contains(['@', ';']), "invalid function body");
-            let slot = self.bind(lib, &out[start..end], body, &args)?;
-            out.replace_range(start..end, &slot);
-        }
-        Ok(out)
+        Ok(rewrite(s.len(), 0, &mut edits))
     }
 
     // Rebuild only the slots reachable from the result. An unused argument
@@ -636,63 +705,108 @@ impl Bindings {
                 live.push(body);
                 id
             };
-            out.push_str(&format!("@{id}{tail}"));
+            if !self.capture.is_empty() {
+                out.push_str(&format!("({}){tail}", live[id]));
+                check_size(out.len() + 1)?;
+            } else {
+                out.push_str(&format!("@{id}{tail}"));
+            }
         }
         Ok(out)
     }
 }
+fn authored(s: &str) -> Result<()> {
+    ensure!(
+        !s.contains(['@', ';']),
+        "reserved Core binding syntax. Use vars in authored formulas. For older compiled Core files, add \"compiled\":true at the root"
+    );
+    Ok(())
+}
+
+// Plain inputs bypass expansion, but still follow the same authoring rules.
+pub(crate) fn check_source(document: &mut Value) -> Result<()> {
+    fields(document, &SCHEMA, &|s, _| {
+        if s.starts_with('=') {
+            authored(s).with_context(|| format!("invalid expression {s:?}"))?;
+        }
+        Ok(())
+    })?;
+    // Text placeholders hold formulas too.
+    let Some(nodes) = document.get_mut("nodes") else { return Ok(()) };
+    texts(nodes, &|s| {
+        let bodies = s.split("{=").skip(1).map(|tail| tail.split('}').next().unwrap());
+        bodies.into_iter().try_for_each(authored).with_context(|| format!("invalid text {s:?}"))
+    })
+}
+
+static SCHEMA: LazyLock<Value> =
+    LazyLock::new(|| crate::director::scene_schema().expect("scene schema"));
 impl Library {
-    fn check_math(&self, s: &str, scope: &Scope) -> Result<()> {
-        Expression::parse(self.program(s, scope)?, true)?.validate_syntax()
-    }
-    fn program(&self, s: &str, scope: &Scope) -> Result<String> {
-        // Already compiled Core programs are visited again after node expansion.
-        if s.contains(['@', ';']) {
-            ensure!(
-                scope.is_empty() && s.contains(';'),
-                "reserved binding syntax"
-            );
-            check_size(s.len())?;
-            return Ok(s.to_owned());
-        }
-        let mut bindings = Bindings::default();
-        let mut out = bindings.lower(self, s, scope)?;
-        if !bindings.code.is_empty() {
-            let mut live = Vec::new();
-            out = bindings.emit(&out, &mut [None; 96], &mut live)?;
-            // Check the aggregate before joining or cloning repeated nodes.
-            check_size(out.len() + live.iter().map(|b| b.len() + 1).sum::<usize>())?;
-            let start = if out.starts_with("=hsl(") { 5 } else { 1 };
-            out.insert_str(start, &(live.join(";") + ";"));
-        }
-        Ok(out)
-    }
-    fn bind_fields(&self, v: &mut Value, key: &str, scope: &Scope) -> Result<()> {
-        walk(v, key, &|k, v| {
-            if let Value::String(s) = v
-                && s.starts_with('=')
-                && !matches!(
-                    k,
-                    "id" | "text" | "src" | "font" | "target" | "guide" | "path" | "follow"
-                )
-            {
-                *s = self.program(s, scope).with_context(|| k.to_owned())?;
-            }
-            Ok(())
-        })
-    }
-    pub(crate) fn inline(&self, v: &mut Value) -> Result<()> {
-        if self.functions.is_empty() {
-            return Ok(());
-        }
-        self.bind_fields(v, "", &Scope::new())
-    }
-    // Resolve each declaration before cloning repeats. Children and masks own
-    // separate scopes. The final property parser enforces context (e.g. curve u).
-    pub(crate) fn locals(&self, node: &mut Map<String, Value>) -> Result<()> {
-        let Some(vars) = node.remove("vars") else {
-            return Ok(());
+    // Props capture the caller’s repeat, leaving dynamic tracks on the receiving node’s clock.
+    fn program(&self, s: &str, scope: &Scope, curve: Option<bool>) -> Result<String> {
+        check_size(s.len())?;
+        authored(s)?;
+        let mut bindings = Bindings {
+            curve: curve.unwrap_or(true),
+            capture: if curve.is_none() {
+                ["index", "count"].map(|k| (k, scope[k].clone())).into()
+            } else {
+                Scope::new()
+            },
+            ..Default::default()
         };
+        let hsl = s.strip_prefix("=hsl(").and_then(|v| v.strip_suffix(')'));
+        let body = hsl.unwrap_or(&s[1..]);
+        let source = bindings.lower(self, body, scope)?;
+        let mut live = Vec::new();
+        let mut result = bindings.emit(&source, &mut [None; 96], &mut live)?;
+        if let Some(curve) = curve {
+            live.push(result);
+            result = live.join(";");
+            Expression::program(&result, curve, hsl.is_some())?;
+        }
+        Ok(if hsl.is_some() { format!("=hsl({result})") } else { format!("={result}") })
+    }
+    pub(crate) fn background(&self, v: &mut Value) -> Result<()> {
+        fields(v, &SCHEMA["properties"]["background"], &|s, _| {
+            self.compile_field(s, &Scope::new(), false)
+        })
+        .context("background")
+    }
+    fn compile_field(&self, s: &mut String, scope: &Scope, curve: bool) -> Result<()> {
+        if !s.starts_with('=') {
+            return Ok(());
+        }
+        let context = || format!("invalid expression {s:?}");
+        if self.functions.is_empty() && scope.is_empty() {
+            return authored(s).with_context(context);
+        }
+        *s = self.program(s, scope, Some(curve)).with_context(context)?;
+        Ok(())
+    }
+    // Compile {=expr} and {=expr:N} like an expression field.
+    fn placeholders(&self, text: &mut String, scope: &Scope) -> Result<()> {
+        let mut out = String::new();
+        let mut rest = text.as_str();
+        while let Some((literal, tail)) = rest.split_once("{=") {
+            let Some((body, after)) = tail.split_once('}') else { break };
+            let (formula, digits) =
+                body.rsplit_once(':').map_or((body, None), |(f, n)| (f, Some(n)));
+            let mut source = format!("={formula}");
+            self.compile_field(&mut source, scope, false)?;
+            let digits = digits.map_or(String::new(), |n| format!(":{n}"));
+            out += &format!("{literal}{{{source}{digits}}}");
+            rest = after;
+        }
+        *text = out + rest;
+        Ok(())
+    }
+    pub(crate) fn locals(
+        &self,
+        node: &mut Map<String, Value>,
+        component: Option<(&mut Value, &Map<String, Value>, [u32; 2])>,
+    ) -> Result<()> {
+        let vars = node.remove("vars").unwrap_or_else(|| serde_json::json!({}));
         let vars = vars.as_object().context("vars must be an object")?;
         ensure!(vars.len() <= 96, "too many local variables");
         let mut raw = BTreeMap::new();
@@ -710,15 +824,111 @@ impl Library {
             };
             raw.insert(name, body);
         }
+        let state = node.get("simulate").and_then(|s| s["state"].as_object());
+        let mut state: Vec<_> = state.into_iter().flat_map(|s| s.keys().cloned()).collect();
+        state.sort();
+        for (i, name) in state.iter().enumerate() {
+            ensure!(
+                valid(name) && Parser::new(name, true, 0).atom().is_err(),
+                "reserved state {name}"
+            );
+            ensure!(raw.insert(name, format!("s{i}")).is_none(), "state {name} is also a var");
+        }
         for (name, body) in &raw {
-            self.check_math(&format!("={body}"), &raw)
-                .with_context(|| format!("vars.{name}"))?;
+            self.program(&format!("={body}"), &raw, Some(true))
+                .with_context(|| format!("vars.{name}: ={body}"))?;
         }
         for (key, value) in node {
-            if !matches!(key.as_str(), "children" | "mask") {
-                self.bind_fields(value, key, &raw)?;
+            if let (Value::String(text), "text") = (&mut *value, key.as_str()) {
+                self.placeholders(text, &raw).context("text")?;
+            } else if !matches!(key.as_str(), "children" | "mask") {
+                let field = &SCHEMA["$defs"]["Node"]["properties"][key];
+                fields(value, field, &|s, curve| self.compile_field(s, &raw, curve))
+                    .with_context(|| key.clone())?;
             }
+        }
+        if let Some((children, props, [i, n])) = component {
+            raw.extend([("index", i.to_string()), ("count", n.to_string())]);
+            let capture = |s: &mut String| -> Result<()> {
+                for (key, v) in props {
+                    let slot = format!("${{{key}}}");
+                    if let Some(source) = v.as_str().filter(|v| v.starts_with('='))
+                        && s.contains(&slot)
+                    {
+                        let value = self
+                            .program(source, &raw, None)
+                            .with_context(|| format!("props.{key}: {source}"))?;
+                        *s = if *s == slot {
+                            value
+                        } else {
+                            s.replace(&slot, &format!("({})", &value[1..]))
+                        };
+                    }
+                }
+                Ok(())
+            };
+            fields(children, &SCHEMA["properties"]["nodes"], &|s, _| capture(s))?;
+            texts(children, &|s| if s.contains("{=") { capture(s) } else { Ok(()) })?;
         }
         Ok(())
     }
+}
+
+// Text placeholders are not schema expression fields. Visit them for prop capture.
+fn texts(v: &mut Value, f: &dyn Fn(&mut String) -> Result<()>) -> Result<()> {
+    match v {
+        Value::Array(a) => a.iter_mut().try_for_each(|v| texts(v, f)),
+        Value::Object(o) => o.iter_mut().try_for_each(|(k, v)| match v {
+            Value::String(s) if k == "text" => f(s),
+            _ if matches!(k.as_str(), "children" | "mask") => texts(v, f),
+            _ => Ok(()),
+        }),
+        _ => Ok(()),
+    }
+}
+
+// Only visit expression and color fields declared by the scene schema.
+fn fields(
+    v: &mut Value,
+    schema: &Value,
+    f: &dyn Fn(&mut String, bool) -> Result<()>,
+) -> Result<()> {
+    if let Some(r) = schema["$ref"].as_str() {
+        return fields(v, &SCHEMA["$defs"][r.rsplit('/').next().unwrap()], f);
+    }
+    if schema.get("properties").is_none()
+        && let Some(options) = schema["anyOf"].as_array()
+    {
+        for option in options {
+            fields(v, option, f)?;
+        }
+    }
+    match v {
+        Value::String(s)
+            if schema["pattern"] == "^="
+                || schema["pattern"] == crate::animation::COLOR_PATTERN =>
+        {
+            f(s, schema["x-coordinate"] == true)?
+        }
+        Value::Object(o) => {
+            let extra = schema.get("additionalProperties");
+            for (k, item) in o {
+                let Some(field) = schema["properties"].get(k).or(extra) else { continue };
+                if let (Value::Array(items), Some(element)) = (&mut *item, field.get("items")) {
+                    for (i, value) in items.iter_mut().enumerate() {
+                        fields(value, element, f).with_context(|| format!("{k}[{i}]"))?;
+                    }
+                } else {
+                    fields(item, field, f).with_context(|| k.clone())?;
+                }
+            }
+        }
+        Value::Array(a) if schema.get("items").is_some() => {
+            for (i, item) in a.iter_mut().enumerate() {
+                fields(item, &schema["items"], f).with_context(|| format!("[{i}]"))?;
+            }
+        }
+        _ => (),
+    }
+    Ok(())
 }

@@ -8,14 +8,9 @@ fn main() {
         .flag("-fobjc-arc")
         .flag("-fblocks")
         .compile("velora_apple");
-    for framework in [
-        "Foundation",
-        "AVFoundation",
-        "CoreMedia",
-        "CoreVideo",
-        "Metal",
-        "VideoToolbox",
-    ] {
+    for framework in
+        ["Foundation", "AVFoundation", "CoreMedia", "CoreVideo", "Metal", "VideoToolbox"]
+    {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }

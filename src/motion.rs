@@ -38,9 +38,7 @@ impl Preset {
         }
         for (name, transition) in [("enter", &self.enter), ("exit", &self.exit)] {
             if let Some(transition) = transition {
-                transition
-                    .validate(None)
-                    .with_context(|| format!("motion {name}"))?;
+                transition.validate(None).with_context(|| format!("motion {name}"))?;
             }
         }
         Ok(())
@@ -49,32 +47,22 @@ impl Preset {
     pub fn apply(&self, node: &mut Map<String, Value>) -> Result<()> {
         self.validate()?;
         let mut generated = Map::new();
-        for (name, &[from, to]) in &self.properties {
+        let mut stage = |name: &str, value: Value| -> Result<()> {
             ensure!(
                 !node.contains_key(name),
                 "motion conflicts with explicit node property {name:?}"
             );
-            let keyframes = [
-                Keyframe {
-                    time: 0.0,
-                    value: from,
-                    easing: self.easing,
-                },
-                Keyframe {
-                    time: self.duration,
-                    value: to,
-                    easing: Easing::default(),
-                },
-            ];
-            generated.insert(name.clone(), serde_json::to_value(keyframes)?);
+            generated.insert(name.into(), value);
+            Ok(())
+        };
+        let key = |time, value, easing| Keyframe { time, value, easing };
+        for (name, &[from, to]) in &self.properties {
+            let frames = [key(0., from, self.easing), key(self.duration, to, Easing::default())];
+            stage(name, serde_json::to_value(frames)?)?;
         }
         for (name, transition) in [("enter", &self.enter), ("exit", &self.exit)] {
             if let Some(transition) = transition {
-                ensure!(
-                    !node.contains_key(name),
-                    "motion conflicts with explicit node property {name:?}"
-                );
-                generated.insert(name.into(), serde_json::to_value(transition)?);
+                stage(name, serde_json::to_value(transition)?)?;
             }
         }
         node.extend(generated);
