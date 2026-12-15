@@ -374,3 +374,117 @@ fn static_editor_prefix_does_not_hide_plain_href() {
         assert_eq!(pixel(pixels, x, 4), [0, 255, 0]);
     }
 }
+
+fn rig_fixture(elements: Value, rig: Value) -> (common::Scratch, Scene) {
+    let (dir, mut scene) =
+        fixture(r#"<g id="parent"><path id="part" fill="white" d="M8 8H16V16H8Z"/></g>"#, elements);
+    scene.nodes[0].rig = Some(serde_json::from_value(rig).unwrap());
+    (dir, scene)
+}
+
+#[test]
+fn rigged_parts_can_collapse_and_reappear_on_seek() {
+    for target in ["#part", "#parent"] {
+        for mut part in [
+            json!({"target":"#part","attach":{"bone":"move"}}),
+            json!({"target":"#part","mesh":{"pins":[
+                [{"bone":"move"},{"bone":"move"}],[{"bone":"move"},{"bone":"move"}]
+            ]}}),
+        ] {
+            let mut parent = json!({"target":"#parent","x":4});
+            let scaled = if target == "#part" { &mut part } else { &mut parent };
+            scaled["scale"] = json!([{"time":0,"value":0},{"time":0.5,"value":1}]);
+            let (dir, scene) = rig_fixture(
+                json!([part, parent]),
+                json!({
+                    "bones":[{"name":"move","pivot":[0,0],"x":20}]
+                }),
+            );
+            scene.validate_frames(&dir.0).unwrap();
+            let mut r = Renderer::new(&scene, &dir.0).unwrap();
+            let shown = r.frame(5).unwrap().to_vec();
+            assert_eq!(pixel(&shown, 29, 12), [255; 3]);
+            assert!(r.frame(0).unwrap().as_chunks::<4>().0.iter().all(|p| p[0] == 0));
+            assert_eq!(r.frame(5).unwrap(), shown);
+        }
+    }
+}
+
+#[test]
+fn moving_ik_target_with_limits_can_reverse_the_bend() {
+    for limits in [json!(null), json!([-120, 0]), json!([0, 120])] {
+        let (dir, scene) = rig_fixture(
+            json!([{"target":"#part","pivot":[12,12],
+            "attach":{"bone":"lower","at":[30,20]}}]),
+            json!({
+                "bones":[{"name":"upper","pivot":[10,20]},
+                    {"name":"lower","parent":"upper","pivot":[20,20],"limits":limits}],
+                "ik":[{"root":"upper","bone":"lower","tip":[30,20],"x":"=23+5*time","y":20}]
+            }),
+        );
+        let mut r = Renderer::new(&scene, &dir.0).unwrap();
+        for i in [0, 4, 8, 2] {
+            let pixels = r.frame(i).unwrap();
+            let mut mass = 0.;
+            let mut sum = [0.; 2];
+            for (j, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                let weight = f64::from(p[0]);
+                mass += weight;
+                sum[0] += weight * ((j % 64) as f64 + 0.5);
+                sum[1] += weight * ((j / 64) as f64 + 0.5);
+            }
+            assert!((sum[0] / mass - 23. - f64::from(i) * 0.5).abs() < 0.5);
+            assert!((sum[1] / mass - 20.).abs() < 0.5);
+        }
+    }
+}
+
+#[test]
+fn library_poses_use_layer_time_and_allow_local_overrides() {
+    let (dir, _) = fixture(r#"<path id="part" fill="white" d="M8 8H16V16H8Z"/>"#, json!([]));
+    let input = json!({"width":64,"height":64,"fps":10,"duration":1,
+        "library":{"poses":{"slide":{"arm":["=speed*time",0,0]},"raise":{"arm":[0,40,0]}}},
+        "nodes":[{"kind":"svg","src":"world.svg","vars":{"speed":40},
+            "rig":{"bones":[{"name":"arm","pivot":[0,0]}],
+                "poses":{"clips":{"raise":{"arm":[0,20,0]}},"layers":[
+                    {"clip":"slide","start":0.3,"weight":"=progress"},
+                    {"clip":"raise","start":0.3,"weight":0.5,"additive":true}]}},
+            "elements":[{"target":"#part","attach":{"bone":"arm"}}]}]});
+    let compiled = velora::director::compile(input, &dir.0).unwrap();
+    compiled.scene.validate_frames(&dir.0).unwrap();
+    let mut r = Renderer::new(&compiled.scene, &dir.0).unwrap();
+    assert_eq!(pixel(r.frame(2).unwrap(), 12, 12), [255; 3]);
+    assert_eq!(pixel(r.frame(3).unwrap(), 12, 22), [255; 3]);
+    assert_eq!(pixel(r.frame(8).unwrap(), 26, 22), [255; 3]);
+    assert_eq!(pixel(r.frame(8).unwrap(), 12, 22), [0; 3]);
+}
+
+#[test]
+fn unused_clips_are_valid_but_missing_bones_are_rejected() {
+    let (dir, scene) = rig_fixture(
+        json!([]),
+        json!({"bones":[{"name":"a","pivot":[0,0]}],
+        "poses":{"clips":{"rest":{"a":[0,0,0]}}}}),
+    );
+    scene.validate_frames(&dir.0).unwrap();
+    let (dir, scene) = rig_fixture(
+        json!([{"target":"#part","attach":{"bone":"missing"}}]),
+        json!({"bones":[{"name":"a","pivot":[0,0]}]}),
+    );
+    assert!(
+        format!("{:#}", scene.validate_frames(&dir.0).unwrap_err())
+            .contains("unknown attachment bone")
+    );
+}
+
+#[test]
+fn mesh_reveal_measures_the_warped_path_before_trimming() {
+    let (dir, scene) = fixture(
+        r#"<path id="line" d="M4 12H24" stroke="white" stroke-width="4"/>"#,
+        json!([{"target":"#line","mesh":{"pins":[[[0,0],[20,0]],[[0,0],[20,0]]]},"reveal":0.5}]),
+    );
+    let mut r = Renderer::new(&scene, &dir.0).unwrap();
+    let p = r.frame(0).unwrap();
+    assert_eq!(pixel(p, 22, 12), [255; 3]);
+    assert_eq!(pixel(p, 26, 12), [0; 3]);
+}
