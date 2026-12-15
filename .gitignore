@@ -1,3 +1,4 @@
 /target
+/demo/
 /.cargo/config.toml
 /.cargo/ffmpeg

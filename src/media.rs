@@ -45,99 +45,49 @@ pub fn validate_audio(audio: &Audio, base: &Path, total: f64) -> Result<()> {
     Ok(())
 }
 
-pub struct Encoder {
-    process: MediaProcess,
-    temporary: TemporaryOutput,
-    _mix: Option<TemporaryOutput>,
-    output: PathBuf,
-    frame_bytes: usize,
-    frames: u32,
-    written: u32,
-}
+pub(crate) fn encode_cpu(scene: &crate::Scene, base: &Path, output: &Path) -> Result<()> {
+    let mut renderer = crate::Renderer::with_mode(scene, base, crate::core::Backend::Cpu)?;
+    let (width, height, fps) = (scene.width, scene.height, scene.fps);
+    let frames = scene.output_frames();
+    let frame_bytes = frame_bytes(width, height)?;
+    ensure!(fps > 0 && !frames.is_empty(), "video needs a positive frame rate and frame count");
+    let mut command = ffmpeg();
+    command
+        .args(["-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
+        .arg(format!("{width}x{height}"))
+        .arg("-framerate")
+        .arg(fps.to_string())
+        .args(["-i", "pipe:0"]);
 
-impl Encoder {
-    pub fn new(output: &Path, base: &Path, scene: &crate::Scene) -> Result<Self> {
-        let (width, height, fps, frames) = (
-            scene.width,
-            scene.height,
-            scene.fps,
-            scene.output_frames().len() as u32,
-        );
-        let frame_bytes = frame_bytes(width, height)?;
-        ensure!(
-            fps > 0 && frames > 0,
-            "video needs a positive frame rate and frame count"
-        );
-        let mut command = ffmpeg();
-        command
-            .args(["-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
-            .arg(format!("{width}x{height}"))
-            .arg("-framerate")
-            .arg(fps.to_string())
-            .args(["-i", "pipe:0"]);
-
-        let mix = add_audio(&mut command, base, scene, output)?;
-        if scene.segment {
-            command.args(["-bf", "0"]);
-        }
-        let temporary = TemporaryOutput::new(output)?;
-        // Encoder::finish checks the count and closes stdin. A separate -frames:v
-        // limit stops FFmpeg 5 before it finishes draining the audio filters.
-        command
-            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
-            .args(["-movflags", "+faststart", "-f", "mp4"])
-            .arg(&temporary.0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null());
-
-        Ok(Self {
-            process: MediaProcess::spawn(&mut command, "encode video")?,
-            temporary,
-            _mix: mix,
-            output: output.to_owned(),
-            frame_bytes,
-            frames,
-            written: 0,
-        })
+    let _mix = add_audio(&mut command, base, scene, output)?;
+    if scene.segment {
+        command.args(["-bf", "0"]);
     }
+    let temporary = TemporaryOutput::new(output)?;
+    // Close stdin after the last frame. A separate -frames:v
+    // limit stops FFmpeg 5 before it finishes draining the audio filters.
+    command
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .args(["-movflags", "+faststart", "-f", "mp4"])
+        .arg(&temporary.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
 
-    pub fn write(&mut self, rgba: &[u8]) -> Result<()> {
-        ensure!(
-            rgba.len() == self.frame_bytes,
-            "expected {} RGBA bytes, got {}",
-            self.frame_bytes,
-            rgba.len()
-        );
-        ensure!(
-            self.written < self.frames,
-            "all video frames have already been written"
-        );
-        let input = self
-            .process
-            .child
-            .stdin
-            .as_mut()
-            .context("FFmpeg input pipe is closed")?;
+    let mut process = MediaProcess::spawn(&mut command, "encode video")?;
+    let mut input = process.child.stdin.take().context("FFmpeg input pipe is closed")?;
+    for i in frames {
+        let rgba = renderer.frame(i).with_context(|| format!("frame {i}"))?;
+        ensure!(rgba.len() == frame_bytes, "expected {frame_bytes} RGBA bytes, got {}", rgba.len());
         if let Err(error) = input.write_all(rgba) {
-            drop(self.process.child.stdin.take());
-            self.process.check()?;
+            drop(input);
+            process.check()?;
             return Err(error).context("write RGBA frame to FFmpeg");
         }
-        self.written += 1;
-        Ok(())
+        scene.report(i);
     }
-
-    pub fn finish(mut self) -> Result<()> {
-        ensure!(
-            self.written == self.frames,
-            "expected {} video frames, wrote {}",
-            self.frames,
-            self.written
-        );
-        drop(self.process.child.stdin.take());
-        self.process.check()?;
-        self.temporary.publish(&self.output)
-    }
+    drop(input);
+    process.check()?;
+    temporary.publish(output)
 }
 
 pub struct Decoder {
@@ -158,9 +108,7 @@ impl Decoder {
         ensure!(fps > 0, "video frame rate must be positive");
         let size = frame_bytes(width, height)?;
         let mut pixels = Vec::new();
-        pixels
-            .try_reserve_exact(size)
-            .context("allocate decoded frame")?;
+        pixels.try_reserve_exact(size).context("allocate decoded frame")?;
         pixels.resize(size, 0);
 
         Ok(Self {
@@ -265,15 +213,8 @@ impl Decoder {
             .stdout(Stdio::piped());
 
         let mut process = MediaProcess::spawn(&mut command, "decode video")?;
-        let stdout = process
-            .child
-            .stdout
-            .take()
-            .context("FFmpeg output pipe is missing")?;
-        Ok(DecoderProcess {
-            stdout: BufReader::new(stdout),
-            process,
-        })
+        let stdout = process.child.stdout.take().context("FFmpeg output pipe is missing")?;
+        Ok(DecoderProcess { stdout: BufReader::new(stdout), process })
     }
 }
 
@@ -326,36 +267,18 @@ impl MediaProcess {
             .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("start {program} to {action}"))?;
-        let mut process = Self {
-            child,
-            stderr: None,
-            action,
-        };
-        let stderr = process
-            .child
-            .stderr
-            .take()
-            .context("FFmpeg error pipe is missing")?;
+        let mut process = Self { child, stderr: None, action };
+        let stderr = process.child.stderr.take().context("FFmpeg error pipe is missing")?;
         let reader = thread::Builder::new().name("velora-ffmpeg-stderr".into());
-        process.stderr = Some(
-            reader
-                .spawn(move || collect_stderr(stderr))
-                .context("read FFmpeg diagnostics")?,
-        );
+        process.stderr =
+            Some(reader.spawn(move || collect_stderr(stderr)).context("read FFmpeg diagnostics")?);
         Ok(process)
     }
 
     fn check(&mut self) -> Result<()> {
         let action = self.action;
-        let status = self
-            .child
-            .wait()
-            .with_context(|| format!("wait for FFmpeg to {action}"))?;
-        let stderr = self
-            .stderr
-            .take()
-            .and_then(|reader| reader.join().ok())
-            .unwrap_or_default();
+        let status = self.child.wait().with_context(|| format!("wait for FFmpeg to {action}"))?;
+        let stderr = self.stderr.take().and_then(|reader| reader.join().ok()).unwrap_or_default();
         if !status.success() {
             let diagnostics = String::from_utf8_lossy(&stderr);
             let diagnostics = diagnostics.trim();
@@ -378,22 +301,18 @@ impl Drop for MediaProcess {
 }
 
 fn collect_stderr(mut input: impl Read) -> Vec<u8> {
-    const LIMIT: usize = 32 * 1024;
-    let mut collected = Vec::new();
-    let mut chunk = [0; 4096];
+    // Keep the last 32 KiB.
+    let (mut collected, mut chunk) = (Vec::new(), [0; 4096]);
     loop {
         match input.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(read) => {
+            Ok(read @ 1..) => {
                 collected.extend_from_slice(&chunk[..read]);
-                let excess = collected.len().saturating_sub(LIMIT);
-                collected.drain(..excess);
+                collected.drain(..collected.len().saturating_sub(32 * 1024));
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            _ => return collected,
         }
     }
-    collected
 }
 
 struct TemporaryOutput(PathBuf);
@@ -492,11 +411,9 @@ fn mix(clips: &[Clip], total: u64, output: &Path) -> Result<TemporaryOutput> {
     for clip in clips {
         let mut cmd = ffmpeg();
         let filter = clip.input(&mut cmd);
-        cmd.args([
-            "-map", "0:a:0", "-vn", "-af", &filter, "-f", "f32le", "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped());
+        cmd.args(["-map", "0:a:0", "-vn", "-af", &filter, "-f", "f32le", "pipe:1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
         let mut process = MediaProcess::spawn(&mut cmd, "mix audio")?;
         let mut pipe = BufReader::new(process.child.stdout.take().context("missing audio pipe")?);
         file.seek(SeekFrom::Start(clip.delay * 8))?;
@@ -509,11 +426,8 @@ fn mix(clips: &[Clip], total: u64, output: &Path) -> Result<TemporaryOutput> {
             ensure!(n % 8 == 0, "incomplete stereo sample");
             file.read_exact(&mut previous[..n])?;
             file.seek_relative(-(n as i64))?;
-            for (a, b) in buffer[..n]
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(previous.as_chunks::<4>().0)
+            for (a, b) in
+                buffer[..n].as_chunks_mut::<4>().0.iter_mut().zip(previous.as_chunks::<4>().0)
             {
                 let sum = f32::from_le_bytes(*a) + f32::from_le_bytes(*b);
                 a.copy_from_slice(&sum.to_le_bytes());
@@ -572,11 +486,7 @@ fn add_audio(
         ]);
     } else if clips.len() > 16
         || clips.iter().map(|c| c.delay).sum::<u64>() > 30 * u64::from(AUDIO_RATE)
-        || clips
-            .iter()
-            .map(|c| c.path.as_os_str().len())
-            .sum::<usize>()
-            > 16000
+        || clips.iter().map(|c| c.path.as_os_str().len()).sum::<usize>() > 16000
     {
         let file = mix(&clips, total, output)?;
         command
@@ -591,9 +501,7 @@ fn add_audio(
             let filter = clip.input(command);
             let input = index + 1;
             let delay = clip.delay;
-            filters.push_str(&format!(
-                "[{input}:a:0]{filter},adelay={delay}S:all=1[a{input}];"
-            ));
+            filters.push_str(&format!("[{input}:a:0]{filter},adelay={delay}S:all=1[a{input}];"));
             inputs.push_str(&format!("[a{input}]"));
         }
         let count = clips.len();
@@ -601,10 +509,7 @@ fn add_audio(
             "{inputs}amix=inputs={count}:duration=longest:dropout_transition=0:normalize=0,\
             apad=whole_len={total},atrim=end_sample={total}[audio]"
         ));
-        command
-            .arg("-filter_complex")
-            .arg(filters)
-            .args(["-map", "0:v:0", "-map", "[audio]"]);
+        command.arg("-filter_complex").arg(filters).args(["-map", "0:v:0", "-map", "[audio]"]);
     }
     command.args(["-c:a", "aac", "-b:a", "192k"]);
     Ok(temp)
@@ -648,9 +553,7 @@ fn mux(
 ) -> Result<()> {
     let _mix = add_audio(&mut command, base, scene, output)?;
     if scene.segment {
-        command
-            .arg("-video_track_timescale")
-            .arg(scene.fps.to_string());
+        command.arg("-video_track_timescale").arg(scene.fps.to_string());
     }
     command
         .args(["-c:v", "copy", "-movflags", "+faststart", "-f", "mp4"])
@@ -672,7 +575,6 @@ pub(crate) fn join(
     fs::write(&list.0, entries)?;
     let video = TemporaryOutput::new(output)?;
     let mut cmd = ffmpeg();
-    cmd.args(["-y", "-f", "concat", "-safe", "1", "-i"])
-        .arg(&list.0);
+    cmd.args(["-y", "-f", "concat", "-safe", "1", "-i"]).arg(&list.0);
     mux(cmd, scene, base, output, video)
 }

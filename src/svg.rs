@@ -36,13 +36,14 @@ pub struct Element {
     /// Pivot follows this path in the parent SVG coordinate system.
     pub motion_path: Option<paths::MotionPath>,
     pub morph: Option<paths::Morph>,
+    pub deform: Option<Box<paths::Deform>>,
     /// Visible fraction of a path. Prefer fill="none" for line drawings.
     pub reveal: Option<Value>,
 }
 
 impl Element {
-    /// Every animated number with the range its constants must meet.
-    pub(crate) fn tracks(&self) -> impl Iterator<Item = Track<'_>> {
+    fn transforms(&self) -> impl Iterator<Item = Track<'_>> {
+        let target = self.target.as_str();
         [
             ("x", &self.x),
             ("y", &self.y),
@@ -51,52 +52,29 @@ impl Element {
             ("opacity", &self.opacity),
         ]
         .into_iter()
-        .filter_map(|(name, value)| {
-            Some((
-                &*self.target,
-                name,
-                property_range(name).ok()?,
-                value.as_ref()?,
-            ))
-        })
-        .chain(paths::tracks(
-            &self.target,
-            &self.motion_path,
-            &self.morph,
-            &self.reveal,
-        ))
+        .filter_map(move |(name, v)| Some((target, name, property_range(name).ok()?, v.as_ref()?)))
+    }
+    pub(crate) fn tracks(&self) -> impl Iterator<Item = Track<'_>> {
+        let motion = paths::tracks(&self.target, &self.motion_path, &self.morph, &self.reveal);
+        self.transforms().chain(motion)
     }
 }
 
 pub(crate) fn validate(elements: &[Element], duration: f64) -> Result<()> {
     let mut seen = HashSet::new();
     for e in elements {
-        let id = e
-            .target
-            .strip_prefix('#')
-            .context("SVG target must start with #")?;
+        let id = e.target.strip_prefix('#').context("SVG target must start with #")?;
         not_blank(id, "SVG target")?;
         ensure!(
             !id.contains('#') && !id.contains(char::is_whitespace),
             "expected a literal SVG #id"
         );
         ensure!(seen.insert(id), "duplicate SVG target #{}", id);
-        ensure!(
-            e.pivot.iter().all(|v| v.abs() <= MAX_COORDINATE),
-            "invalid pivot for #{}",
-            id
-        );
-        paths::validate(
-            duration,
-            e.motion_path.as_ref(),
-            e.morph.as_ref(),
-            e.reveal.as_ref(),
-        )
-        .with_context(|| format!("SVG target #{id}"))?;
-        for (_, name, range, value) in e.tracks() {
-            value
-                .validate(duration, name, range)
-                .with_context(|| format!("SVG target #{id}"))?;
+        ensure!(e.pivot.iter().all(|v| v.abs() <= MAX_COORDINATE), "invalid pivot for #{id}");
+        paths::validate(duration, &e.motion_path, &e.morph, &e.reveal)
+            .with_context(|| format!("SVG target #{id}"))?;
+        for (_, name, range, value) in e.transforms() {
+            value.validate(duration, name, range).with_context(|| format!("SVG target #{id}"))?;
         }
     }
     Ok(())
@@ -109,9 +87,7 @@ fn lookup(dom: &mut svg::Dom, id: &str) -> Result<svg::TypedNode> {
     // its sk_sp. Borrow the checked pointer slot only long enough to clone the
     // handle (SkRefCnt::ref); never take ownership of the mapper's reference.
     unsafe {
-        let raw = ptr::from_mut(dom)
-            .cast::<*mut skia_bindings::SkSVGDOM>()
-            .read();
+        let raw = ptr::from_mut(dom).cast::<*mut skia_bindings::SkSVGDOM>().read();
         let slot = skia_bindings::SkSVGDOM_findNodeById(raw, key.as_ptr());
         ensure!(
             !slot.is_null() && !(*slot).fPtr.is_null(),
@@ -130,9 +106,7 @@ fn replace_path(node: &mut svg::Path, mut next: sk::Path) {
     // member are live here, and this instance is never shared across renderers.
     // The old value moves into next and drops normally after the swap.
     unsafe {
-        let raw = ptr::from_mut(node)
-            .cast::<*mut skia_bindings::SkSVGPath>()
-            .read();
+        let raw = ptr::from_mut(node).cast::<*mut skia_bindings::SkSVGPath>().read();
         let current = skia_bindings::C_SkSVGPath_getPath(raw).cast_mut();
         skia_bindings::SkPath_swap(current, ptr::from_mut(&mut next).cast());
     }
@@ -172,18 +146,8 @@ pub(crate) struct Document {
 fn animated_xml(bytes: &[u8]) -> Result<Cow<'_, str>> {
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         ensure!(bytes.len().is_multiple_of(2), "truncated UTF-16 SVG");
-        let decode = if bytes[0] == 0xff {
-            u16::from_le_bytes
-        } else {
-            u16::from_be_bytes
-        };
-        let words: Vec<_> = bytes[2..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .copied()
-            .map(decode)
-            .collect();
+        let decode = if bytes[0] == 0xff { u16::from_le_bytes } else { u16::from_be_bytes };
+        let words: Vec<_> = bytes[2..].as_chunks::<2>().0.iter().copied().map(decode).collect();
         return Ok(Cow::Owned(String::from_utf16(&words)?));
     }
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
@@ -191,10 +155,7 @@ fn animated_xml(bytes: &[u8]) -> Result<Cow<'_, str>> {
         && let Some(end) = bytes.windows(2).position(|w| w == b"?>")
     {
         let header = std::str::from_utf8(&bytes[..end])?.to_ascii_lowercase();
-        if header
-            .as_bytes()
-            .get(5)
-            .is_some_and(u8::is_ascii_whitespace)
+        if header.as_bytes().get(5).is_some_and(u8::is_ascii_whitespace)
             && let Some((_, suffix)) = header.split_once("encoding")
         {
             let value = suffix
@@ -207,9 +168,7 @@ fn animated_xml(bytes: &[u8]) -> Result<Cow<'_, str>> {
                 .next()
                 .filter(|c| matches!(c, '\'' | '"'))
                 .context("expected quoted encoding")?;
-            let (encoding, _) = value[1..]
-                .split_once(quote)
-                .context("unterminated encoding")?;
+            let (encoding, _) = value[1..].split_once(quote).context("unterminated encoding")?;
             match encoding {
                 "iso-8859-1" => {
                     return Ok(Cow::Owned(bytes.iter().copied().map(char::from).collect()));
@@ -219,9 +178,10 @@ fn animated_xml(bytes: &[u8]) -> Result<Cow<'_, str>> {
             }
         }
     }
-    Ok(Cow::Borrowed(std::str::from_utf8(bytes).context(
-        "animated SVG requires UTF-8, BOM-marked UTF-16 or declared ISO-8859-1",
-    )?))
+    Ok(Cow::Borrowed(
+        std::str::from_utf8(bytes)
+            .context("animated SVG requires UTF-8, BOM-marked UTF-16 or declared ISO-8859-1")?,
+    ))
 }
 
 // For loose static exports, retry just the root with undeclared editor
@@ -279,11 +239,7 @@ fn prepare_svg<'a>(text: &'a str, elements: &[Element]) -> Result<Cow<'a, [u8]>>
         Err(err) => return Err(err.into()),
     };
     let root = xml.root_element();
-    let range = if animated {
-        root.range()
-    } else {
-        0..bytes.len()
-    };
+    let range = if animated { root.range() } else { 0..bytes.len() };
     let mut cursor = range.start;
     let mut output = Vec::new();
     let targets: HashSet<_> = elements.iter().map(|e| &e.target[1..]).collect();
@@ -304,9 +260,7 @@ fn prepare_svg<'a>(text: &'a str, elements: &[Element]) -> Result<Cow<'a, [u8]>>
                 | "linearGradient"
                 | "radialGradient"
                 | "textPath"
-        ) || !node
-            .attributes()
-            .any(|a| a.name() == "href" && a.namespace().is_none())
+        ) || !node.attributes().any(|a| a.name() == "href" && a.namespace().is_none())
         {
             continue;
         }
@@ -388,20 +342,16 @@ impl Document {
         let intrinsic = root.intrinsic_size();
         let (w, h) = root
             .view_box()
-            .map_or((intrinsic.width, intrinsic.height), |v| {
-                (v.width(), v.height())
-            });
+            .map_or((intrinsic.width, intrinsic.height), |v| (v.width(), v.height()));
         let resolution = if w > 0. && h > 0. {
-            (canvas_size.0 as f32 / w)
-                .max(canvas_size.1 as f32 / h)
-                .max(1.)
+            (canvas_size.0 as f32 / w).max(canvas_size.1 as f32 / h).max(1.)
         } else {
             1.
         };
         ensure!(resolution.is_finite(), "invalid SVG measurement scale");
         let parents = if elements
             .iter()
-            .any(|e| e.motion_path.is_some() || e.reveal.is_some())
+            .any(|e| e.motion_path.is_some() || e.reveal.is_some() || e.deform.is_some())
         {
             parent_transforms(&root)
         } else {
@@ -410,9 +360,7 @@ impl Document {
         let mut bindings = Vec::with_capacity(elements.len());
         for e in elements {
             let typed = lookup(&mut dom, &e.target[1..])?;
-            let node = transformable(&typed)
-                .with_context(|| e.target.clone())?
-                .clone();
+            let node = transformable(&typed).with_context(|| e.target.clone())?.clone();
             let original = *node.transform();
             ensure!(
                 original.is_finite() && (0..6).all(|i| original[i].abs() <= MAX_COORDINATE),
@@ -420,31 +368,22 @@ impl Document {
                 e.target
             );
             // Motion follows a parent-space path. Reveals use the element's own space.
-            let parent = parents
-                .get(&ptr::from_ref(node.transform()))
-                .copied()
-                .unwrap_or_default();
+            let parent = parents.get(&ptr::from_ref(node.transform())).copied().unwrap_or_default();
             let precision = |matrix: Matrix| -> Result<f32> {
                 let scale = resolution * matrix.max_scale().max(1.);
-                ensure!(
-                    matrix.is_finite() && scale.is_finite(),
-                    "invalid SVG ancestor scale"
-                );
+                ensure!(matrix.is_finite() && scale.is_finite(), "invalid SVG ancestor scale");
                 Ok(scale)
             };
             let route = Route::prepare(e.motion_path.as_ref(), precision(parent)?)
                 .with_context(|| e.target.clone())?;
-            let geometry = if e.morph.is_some() || e.reveal.is_some() {
+            let geometry = if e.morph.is_some() || e.reveal.is_some() || e.deform.is_some() {
                 let T::Path(path) = typed else {
-                    bail!("{}: morph and reveal require a path", e.target)
+                    bail!("{}: morph, deform and reveal require a path", e.target)
                 };
-                let prepared = Geometry::new(
-                    path.path().clone(),
-                    e.morph.as_ref(),
-                    e.reveal.as_ref(),
-                    precision(parent * original)?,
-                )
-                .with_context(|| e.target.clone())?;
+                let scale = precision(parent * original)?;
+                let data = path.path().clone();
+                let prepared = Geometry::new(data, e.morph.as_ref(), e.reveal.as_ref(), scale)
+                    .with_context(|| e.target.clone())?;
                 Some((path, prepared))
             } else {
                 None
@@ -461,17 +400,22 @@ impl Document {
         Ok(Self { dom, bindings })
     }
 
+    pub fn deform(&mut self, t: Sample, views: Option<&crate::expression::Bounds>) -> Result<()> {
+        for b in &mut self.bindings {
+            if let (Some((_, g)), Some(d)) = (&mut b.geometry, &b.element.deform) {
+                g.deform(t, d, views).with_context(|| b.element.target.clone())?;
+            }
+        }
+        Ok(())
+    }
     pub fn draw(&mut self, c: &sk::Canvas, size: (f32, f32), t: Sample) -> Result<()> {
         for binding in &mut self.bindings {
             let e = &binding.element;
             // Computed values keep the limits that validation applies to constants.
             let sample = |v: &Option<Value>, name, default| -> Result<f32> {
                 let Some(v) = v else { return Ok(default) };
-                v.checked(
-                    t,
-                    format_args!("{} {name}", e.target),
-                    property_range(name)?,
-                )
+                let range = property_range(name)?;
+                v.checked(t, format_args!("{} {name}", e.target), range)
             };
             let [px, py] = e.pivot;
             let scale = sample(&e.scale, "scale", 1.)?.max(0.);
@@ -494,11 +438,7 @@ impl Document {
                 * Matrix::rotate_deg(sample(&e.rotation, "rotation", 0.)?)
                 * Matrix::scale((scale, scale))
                 * Matrix::translate((-px, -py));
-            ensure!(
-                transform.is_finite(),
-                "invalid SVG transform for {}",
-                e.target
-            );
+            ensure!(transform.is_finite(), "invalid SVG transform for {}", e.target);
             binding.node.set_transform(&transform);
             if e.opacity.is_some() {
                 let opacity = sample(&e.opacity, "opacity", 1.)?.clamp(0., 1.);

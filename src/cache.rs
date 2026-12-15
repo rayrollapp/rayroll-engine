@@ -140,9 +140,8 @@ pub fn cached(
         } else {
             // Never replace a checkpoint. A corrupt file is ignored and a
             // retry publishes a new, independently verified generation.
-            let id = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)?
-                .as_nanos() as u64;
+            let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()
+                as u64;
             let part = folder.join(format!("part-{}-{id}.mp4", std::process::id()));
             let mode = render_mp4_backend(scene, base, &part)?;
             if let Err(error) = unchanged(&files) {
@@ -154,10 +153,7 @@ pub fn cached(
             fs::remove_file(part)?;
             (mode, name)
         };
-        ensure!(
-            backend.is_none_or(|b| b == mode),
-            "mixed encoders, select a fixed VELORA_BACKEND"
-        );
+        ensure!(backend.is_none_or(|b| b == mode), "mixed encoders, select a fixed VELORA_BACKEND");
         backend = Some(mode);
         list.push_str(&format!(
             "file {key}/{name}\nduration {:.9}\n",

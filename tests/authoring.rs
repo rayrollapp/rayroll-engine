@@ -4,12 +4,9 @@ use std::{fs, path::Path};
 use velora::{Renderer, Scene, director::compile};
 
 fn scene(nodes: Value) -> Scene {
-    compile(
-        json!({"width":64,"height":64,"duration":1,"fps":10,"nodes":nodes}),
-        Path::new("."),
-    )
-    .unwrap()
-    .scene
+    compile(json!({"width":64,"height":64,"duration":1,"fps":10,"nodes":nodes}), Path::new("."))
+        .unwrap()
+        .scene
 }
 fn pixel(f: &[u8], x: usize, y: usize) -> [u8; 3] {
     let i = (64 * y + x) * 4;
@@ -70,7 +67,10 @@ fn blends_and_animated_gradient() {
         {"kind":"rectangle","width":16,"fill":"#00ffff","blend":"multiply"},
         {"kind":"rectangle","x":16,"width":16,"fill":"#00ffff","blend":"screen"},
         {"kind":"rectangle","x":32,"width":32,"gradient":{"angle":"=180*time",
-          "from":[{"time":0,"value":"#ff0000"},{"time":0.5,"value":"#00ff00"}],"to":"#0000ff"}}]));
+          "from":[{"time":0,"value":"#ff0000"},{"time":0.5,"value":"#00ff00"}],"to":"#0000ff"}},
+        {"kind":"rectangle","y":60,"width":16,"fill":[{"time":0,"value":"#ff0000"},{"time":1,"value":"#00ff00"}]},
+        {"kind":"rectangle","x":16,"y":60,"width":16,"fill":[{"time":0,"value":"#ffffff"},{"time":1,"value":"#00000000"}]}
+    ]));
     let mut r = Renderer::new(&s, Path::new(".")).unwrap();
     let f = r.frame(0).unwrap();
     assert_eq!(pixel(f, 5, 2), [0; 3]);
@@ -78,6 +78,8 @@ fn blends_and_animated_gradient() {
     assert!(pixel(f, 33, 61)[0] > 222);
     let f = r.frame(5).unwrap();
     assert!(pixel(f, 58, 2)[1] > 222 && pixel(f, 33, 61)[2] > 222);
+    assert_eq!(pixel(f, 5, 61), [188, 188, 0]);
+    assert_eq!(pixel(f, 21, 61), [255; 3]);
 }
 
 #[test]
@@ -133,10 +135,7 @@ fn metal_drains_short_and_long_queues_in_order() {
             scene(json!([{"kind":"rectangle","fill":"=hsl((round(time*10)%3)*120,100,50)"}]));
         s.duration = f64::from(count) / 10.;
         let file = tmp.0.join(format!("{count}.mp4"));
-        assert_eq!(
-            velora::render_mp4_backend(&s, &tmp.0, &file).unwrap(),
-            "metal-videotoolbox"
-        );
+        assert_eq!(velora::render_mp4_backend(&s, &tmp.0, &file).unwrap(), "metal-videotoolbox");
         let raw = common::ffmpeg()
             .args(["-v", "error", "-i"])
             .arg(&file)

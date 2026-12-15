@@ -5,12 +5,8 @@ use velora::{Renderer, Scene};
 fn fixture(body: &str, tracks: Value) -> (common::Scratch, Scene) {
     let tmp = common::scratch("svg");
     std::fs::write(tmp.0.join("world.svg"),format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">{body}</svg>"#)).unwrap();
-    let scene = common::scene(
-        json!([{"kind":"svg","src":"world.svg","elements":tracks}]),
-        64,
-        10,
-        1.,
-    );
+    let scene =
+        common::scene(json!([{"kind":"svg","src":"world.svg","elements":tracks}]), 64, 10, 1.);
     (tmp, scene)
 }
 fn pixel(buf: &[u8], x: usize, y: usize) -> &[u8] {
@@ -156,14 +152,7 @@ fn collapsed_morph_is_empty_for_one_frame_then_recovers() {
         let mut r = Renderer::new(scene, &dir.0).unwrap();
         let before = r.frame(3).unwrap().to_vec();
         assert_eq!(pixel(&before, 29, 20), [255; 3]);
-        assert!(
-            r.frame(4)
-                .unwrap()
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .all(|p| p[..3] == [0; 3])
-        );
+        assert!(r.frame(4).unwrap().as_chunks::<4>().0.iter().all(|p| p[..3] == [0; 3]));
         assert_eq!(pixel(r.frame(5).unwrap(), 35, 20), [255; 3]);
         assert_eq!(r.frame(3).unwrap(), before);
     }
@@ -286,20 +275,12 @@ fn static_legacy_xml_preserves_declared_defaults_and_editor_prefixes() {
     let file = dir.0.join("world.svg");
     for (header, extra, fill) in [
         ("", "<sodipodi:tag/><!-- href -->", "fill='red'"),
-        (
-            "<!DOCTYPE svg [<!ATTLIST rect fill CDATA 'red'>]>",
-            "<!-- href -->",
-            "",
-        ),
+        ("<!DOCTYPE svg [<!ATTLIST rect fill CDATA 'red'>]>", "<!-- href -->", ""),
         ("<!DOCTYPE svg>", "<!-- <!ENTITY -->", "fill='red'"),
     ] {
         std::fs::write(&file,format!(r#"{header}<svg width="64" height="64" xmlns="http://www.w3.org/2000/svg">{extra}<rect width="32" height="32" {fill}/></svg>"#)).unwrap();
         let mut r = Renderer::new(&s, &dir.0).unwrap();
-        assert_eq!(
-            pixel(r.frame(0).unwrap(), 5, 5),
-            [255, 0, 0],
-            "{header} {extra}"
-        );
+        assert_eq!(pixel(r.frame(0).unwrap(), 5, 5), [255, 0, 0], "{header} {extra}");
     }
 }
 
@@ -311,14 +292,8 @@ fn only_target_ids_must_be_unique_and_common_encodings_work() {
     for bytes in [
         body.as_bytes().to_vec(),
         latin.chars().map(|c| c as u8).collect(),
-        std::iter::once(0xfeff)
-            .chain(body.encode_utf16())
-            .flat_map(u16::to_le_bytes)
-            .collect(),
-        std::iter::once(0xfeff)
-            .chain(body.encode_utf16())
-            .flat_map(u16::to_be_bytes)
-            .collect(),
+        std::iter::once(0xfeff).chain(body.encode_utf16()).flat_map(u16::to_le_bytes).collect(),
+        std::iter::once(0xfeff).chain(body.encode_utf16()).flat_map(u16::to_be_bytes).collect(),
     ] {
         std::fs::write(dir.0.join("world.svg"), bytes).unwrap();
         let mut r = Renderer::new(&s, &dir.0).unwrap();
@@ -329,19 +304,12 @@ fn only_target_ids_must_be_unique_and_common_encodings_work() {
 #[test]
 fn bad_path_reports_node_and_extreme_geometry_fails_preflight() {
     for data in ["bad path", "M0 0 L1e35 1e35"] {
-        let s = common::scene(
-            json!([{"kind":"group"},{"kind":"path","path":data}]),
-            64,
-            10,
-            1.,
-        );
+        let s = common::scene(json!([{"kind":"group"},{"kind":"path","path":data}]), 64, 10, 1.);
         let err = Renderer::new(&s, std::path::Path::new(".")).err().unwrap();
         assert!(format!("{err:#}").contains("path node 1"), "{err:#}");
     }
-    let (dir, s) = fixture(
-        r#"<g id="g"/>"#,
-        json!([{"target":"#g","pivot":[1e35,1e35],"scale":1e35}]),
-    );
+    let (dir, s) =
+        fixture(r#"<g id="g"/>"#, json!([{"target":"#g","pivot":[1e35,1e35],"scale":1e35}]));
     assert!(Renderer::new(&s, &dir.0).is_err());
 }
 
@@ -382,11 +350,9 @@ fn close_only_dots_follow_the_reveal_front() {
 fn declared_encoding_must_match_exactly() {
     let (dir, scene) = fixture("", json!([{"target":"#x"}]));
     let file = dir.0.join("world.svg");
-    for (encoding, expected) in [
-        ("ISO-8859-15", false),
-        ("iso-8859-10", false),
-        ("iSo-8859-1", true),
-    ] {
+    for (encoding, expected) in
+        [("ISO-8859-15", false), ("iso-8859-10", false), ("iSo-8859-1", true)]
+    {
         let xml = format!(
             r#"<?xml version="1.0" encoding = '{encoding}'?><svg width="64" height="64"><title>café</title><g id="x"/></svg>"#
         );

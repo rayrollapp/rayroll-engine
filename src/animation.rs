@@ -1,5 +1,5 @@
 use crate::{
-    expression::{Expression, hsl},
+    expression::Expression,
     scene::{Easing, Sample},
     validation::{TIME_EPSILON, nonnegative, positive},
 };
@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use skia_safe::Color;
-const COLOR_PATTERN: &str = r"^(#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?|=hsl\(.+\))$";
+pub(crate) const COLOR_PATTERN: &str = r"^(#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?|=hsl\(.+\))$";
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -92,14 +92,14 @@ pub enum Ink {
     Rgba(Color),
     /// The message to report at validation with the node's location.
     Invalid(String),
-    Hsl(Box<[Expression; 3]>),
+    Hsl(Box<Expression>),
 }
 
 impl TryFrom<String> for Ink {
     type Error = anyhow::Error;
     fn try_from(s: String) -> Result<Self> {
         if let Some(body) = s.strip_prefix("=hsl(").and_then(|s| s.strip_suffix(')')) {
-            return Ok(match hsl(body) {
+            return Ok(match Expression::program(body, false, true) {
                 Ok(parts) => Self::Hsl(Box::new(parts)),
                 Err(e) => Self::Invalid(format!("invalid color {s:?}: {e}")),
             });
@@ -113,11 +113,7 @@ impl TryFrom<String> for Ink {
             )));
         };
         let n = u32::from_str_radix(hex, 16)?;
-        Ok(Self::Rgba(Color::from(if hex.len() == 6 {
-            n | 0xff000000
-        } else {
-            n.rotate_right(8)
-        })))
+        Ok(Self::Rgba(Color::from(if hex.len() == 6 { n | 0xff000000 } else { n.rotate_right(8) })))
     }
 }
 
@@ -127,7 +123,8 @@ impl Ink {
             Self::Rgba(c) => Ok(*c),
             Self::Invalid(message) => anyhow::bail!("{message}"),
             Self::Hsl(parts) => {
-                let [h, s, l] = parts.each_ref().map(|expr| expr.sample(t));
+                parts.scoped(&t)?;
+                let [h, s, l] = parts.run(t, None);
                 ensure!(
                     h.is_finite() && (0.0..=100.).contains(&s) && (0.0..=100.).contains(&l),
                     "invalid HSL components ({}, {}, {}) at {}s, saturation and lightness range from 0 to 100",
@@ -151,8 +148,7 @@ impl Ink {
 impl ColorTrack {
     /// Whether the color can change validity between frames of one node.
     pub(crate) fn timed(&self) -> bool {
-        let timed =
-            |ink: &Ink| matches!(ink, Ink::Hsl(parts) if parts.iter().any(Expression::timed));
+        let timed = |ink: &Ink| matches!(ink, Ink::Hsl(parts) if parts.timed());
         match self {
             Self::Solid(ink) => timed(ink),
             Self::Keys(keys) => keys.iter().any(|key| timed(&key.value)),
@@ -189,17 +185,25 @@ impl ColorTrack {
         let Some(b) = keys.get(i) else {
             return a.value.color(t);
         };
-        let p = a
-            .easing
-            .sample((t.seconds - a.time).max(0.) / (b.time - a.time))
-            .clamp(0., 1.);
+        let fraction = (t.seconds - a.time).max(0.) / (b.time - a.time);
+        let p = a.easing.sample(fraction).clamp(0., 1.);
         let (a, b) = (a.value.color(t)?, b.value.color(t)?);
-        let mix = |x: u8, y: u8| (x as f64 * (1. - p) + y as f64 * p).round() as u8;
-        Ok(Color::from_argb(
-            mix(a.a(), b.a()),
-            mix(a.r(), b.r()),
-            mix(a.g(), b.g()),
-            mix(a.b(), b.b()),
-        ))
+        // Interpolate premultiplied light, then return straight sRGB to Skia.
+        let (wa, wb) = (a.a() as f64 * (1. - p), b.a() as f64 * p);
+        let alpha = wa + wb;
+        let linear = |c: u8| {
+            let s = f64::from(c) / 255.;
+            if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+        };
+        let mix = |x, y| {
+            let l = (wa * linear(x) + wb * linear(y)) / alpha;
+            let s = if l <= 0.0031308 { 12.92 * l } else { 1.055 * l.powf(1. / 2.4) - 0.055 };
+            (255. * s).round() as u8
+        };
+        if alpha == 0. {
+            return Ok(Color::TRANSPARENT);
+        }
+        let (r, g, b) = (mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()));
+        Ok(Color::from_argb(alpha.round() as u8, r, g, b))
     }
 }

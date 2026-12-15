@@ -8,11 +8,7 @@ use velora::{Renderer, Scene};
 fn invalid_argument_is_a_json_error() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
 
-    let result = common::cli()
-        .arg("check")
-        .arg(OsStr::from_bytes(b"\xff"))
-        .output()
-        .unwrap();
+    let result = common::cli().arg("check").arg(OsStr::from_bytes(b"\xff")).output().unwrap();
     assert!(!result.status.success());
     let error: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
     assert_eq!(error["ok"], false);
@@ -31,16 +27,9 @@ fn fractional_trims_and_audio_boundaries_in_a_relative_output_directory() {
     });
     fs::write(tmp.0.join("scene.json"), scene.to_string()).unwrap();
     let output = "-media/clip.mp4";
-    let render = common::cli()
-        .current_dir(&tmp.0)
-        .args(["render", "scene.json", output])
-        .output()
-        .unwrap();
-    assert!(
-        render.status.success(),
-        "{}",
-        String::from_utf8_lossy(&render.stderr)
-    );
+    let render =
+        common::cli().current_dir(&tmp.0).args(["render", "scene.json", output]).output().unwrap();
+    assert!(render.status.success(), "{}", String::from_utf8_lossy(&render.stderr));
 
     // At 1 fps both zero and a partial trim still sample the first red frame.
     // The last blue frame remains visible until the source ends at 1 second.
