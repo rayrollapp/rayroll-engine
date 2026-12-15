@@ -100,7 +100,7 @@ impl Body {
         let a = Point::new(n.anchor_x * w, n.anchor_y * h);
         let local = |p: Point| Vector::new((p.x - a.x) * s, (p.y - a.y) * s);
         let (hx, hy, middle) = (w * s / 2., h * s / 2., local(Point::new(w / 2., h / 2.)));
-        let r = (radius * s).min(hx).min(hy);
+        let r = (radius * s).min(hx.min(hy) / 2.); // a round box weighs its core, so keep one
         let shapes = match n.kind {
             Kind::Path => {
                 ensure!(self.fixed, "a path body must be fixed");
@@ -215,8 +215,9 @@ impl World {
     }
     /// The anchor point and clockwise degrees of a moving body by sibling index.
     pub(crate) fn pose(&self, index: usize) -> Result<Option<(f32, f32, f32)>> {
-        let item = self.items.iter().find(|i| i.index == index);
-        let Some(body) = item.map(|i| &self.world.bodies[i.handle]).filter(|b| b.is_dynamic())
+        let item = self.items.binary_search_by_key(&index, |i| i.index).ok(); // added in index order
+        let Some(body) =
+            item.map(|k| &self.world.bodies[self.items[k].handle]).filter(|b| b.is_dynamic())
         else {
             return Ok(None);
         };
