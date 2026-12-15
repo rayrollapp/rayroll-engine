@@ -40,6 +40,9 @@ pub struct Morph {
     pub to: String,
     /// 0 is the original path and 1 is the destination.
     pub progress: Value,
+    /// Further targets. Each adds its own weighted offset from the original path.
+    #[serde(default)]
+    pub also: Vec<Morph>,
 }
 
 pub(crate) fn validate(
@@ -53,6 +56,10 @@ pub(crate) fn validate(
     }
     if let Some(m) = morph {
         not_blank(&m.to, "morph.to")?;
+        for extra in &m.also {
+            not_blank(&extra.to, "morph.also.to")?;
+            ensure!(extra.also.is_empty(), "morph.also cannot nest");
+        }
     }
     for (_, name, _, value) in tracks("", motion, morph, reveal) {
         value.validate(duration, name, &(0.0..=1.0))?;
@@ -74,6 +81,12 @@ pub(crate) fn tracks<'a>(
     ]
     .into_iter()
     .filter_map(move |(name, value)| Some((target, name, UNBOUNDED, value?)))
+    .chain(
+        morph
+            .iter()
+            .flat_map(|m| &m.also)
+            .map(move |m| (target, "morph.progress", UNBOUNDED, &m.progress)),
+    )
 }
 
 pub(crate) fn parse(data: &str) -> Result<Path> {
@@ -299,7 +312,7 @@ pub(crate) struct Geometry {
     warped: Option<Path>,
     bounds: skia_safe::Rect,
     resolution: f32,
-    morph: Option<(Value, Path)>,
+    morph: Vec<(Value, Path)>,
     reveal: Option<Value>,
     measured: Option<Box<Measured>>,
 }
@@ -312,17 +325,17 @@ impl Geometry {
         resolution: f32,
     ) -> Result<Self> {
         check_bounds(&original)?;
-        let morph = if let Some(track) = morph {
+        let mut targets = Vec::new();
+        for track in morph.iter().flat_map(|m| std::iter::once(*m).chain(&m.also)) {
             let target = parse(&track.to)?;
             ensure!(
                 original.is_interpolatable(&target),
                 "incompatible morph: path verbs and conic weights must match"
             );
-            Some((track.progress.clone(), target))
-        } else {
-            None
-        };
-        let measured = if reveal.is_some() && morph.is_none() {
+            targets.push((track.progress.clone(), target));
+        }
+        let morph = targets;
+        let measured = if reveal.is_some() && morph.is_empty() {
             Some(Box::new(Measured::measure(&original, resolution)?))
         } else {
             None
@@ -345,16 +358,24 @@ impl Geometry {
     pub fn full_path(&self, t: Sample) -> Result<Path> {
         if let Some(p) = &self.warped {
             Ok(p.clone())
-        } else if let Some((progress, target)) = &self.morph {
-            self.original
-                .interpolate(target, 1. - progress.unit_sample(t)?)
-                .context("morph interpolation failed")
+        } else if let Some((progress, target)) = self.morph.first() {
+            let mut path = self.original.interpolate(target, 1. - progress.unit_sample(t)?);
+            for (progress, target) in &self.morph[1..] {
+                // path + w * (target - original), as two interpolations.
+                let w = progress.unit_sample(t)?;
+                path = path
+                    .and_then(|p| p.interpolate(target, 1. / (1. + w)))
+                    .and_then(|p| p.interpolate(&self.original, 1. + w));
+            }
+            path.context("morph interpolation failed")
         } else {
             Ok(self.original.clone())
         }
     }
     pub fn sample(&self, t: Sample) -> Result<Path> {
-        let path = self.full_path(t)?;
+        self.revealed(t, self.full_path(t)?, true)
+    }
+    pub(crate) fn revealed(&self, t: Sample, path: Path, cached: bool) -> Result<Path> {
         let Some(track) = &self.reveal else {
             return Ok(path);
         };
