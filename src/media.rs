@@ -126,7 +126,7 @@ impl Decoder {
 
     pub fn frame(&mut self, index: u32) -> Result<&[u8]> {
         // Large jumps seek on the original clip clock. If the target lies past
-        // EOF, replay from trim to recover the last displayable frame.
+        // EOF, hold the last frame of the file's final seconds.
         let jump = index.saturating_sub(self.index.unwrap_or(0)) > self.fps * 2 && !self.exhausted;
         if jump || self.index.is_some_and(|current| index < current) {
             self.process = None;
@@ -135,14 +135,26 @@ impl Decoder {
         }
         if self.process.is_none() && !self.exhausted {
             if index > self.fps * 2 {
-                let mut process = self.start(index)?;
+                let mut process = self.start(index, false)?;
                 if process.read_frame(&mut self.pixels)? {
                     self.index = Some(index);
                     self.process = Some(process);
                     return Ok(&self.pixels);
                 }
+                // A clip with a frame at its trim ends on the file's last frame.
+                // Decode only the tail. Fall back to a replay if that yields nothing.
+                if self.start(0, false)?.read_frame(&mut self.pixels)? {
+                    let mut tail = self.start(0, true)?;
+                    while tail.read_frame(&mut self.pixels)? {
+                        self.index = Some(index);
+                    }
+                    if self.index.is_some() {
+                        self.exhausted = true;
+                        return Ok(&self.pixels);
+                    }
+                }
             }
-            self.process = Some(self.start(0)?);
+            self.process = Some(self.start(0, false)?);
         }
         while !self.exhausted && self.index.is_none_or(|current| current < index) {
             let process = self.process.as_mut().context("FFmpeg decoder is missing")?;
@@ -169,12 +181,16 @@ impl Decoder {
         Ok(&self.pixels)
     }
 
-    fn start(&self, index: u32) -> Result<DecoderProcess> {
+    /// `tail` decodes the file's last two seconds on the clip clock, so its final
+    /// frame is the one a full playback ends on.
+    fn start(&self, index: u32, tail: bool) -> Result<DecoderProcess> {
         let target = self.trim + f64::from(index) / f64::from(self.fps);
         let mut command = ffmpeg();
         // Some inputs round seeks to whole frames. Seek early, keeping the original
         // timestamps, then shift by the trim in a time base divisible by the scene fps.
-        if target > 1.0 {
+        if tail {
+            command.args(["-sseof", "-2", "-copyts", "-start_at_zero"]);
+        } else if target > 1.0 {
             command.arg("-ss").arg(seconds(target - 1.0)).args([
                 "-noaccurate_seek",
                 "-copyts",
@@ -195,8 +211,11 @@ impl Decoder {
             .arg(&self.path)
             .args(["-map", "0:v:0", "-an", "-sn", "-dn", "-vf"])
             .arg(format!(
-                "{offset}fps=fps={}:start_time=0:round=up:eof_action=pass,scale={}:{}:flags=lanczos,setsar=1",
-                self.fps, self.width, self.height
+                "{offset}fps=fps={}{}:round=up:eof_action=pass,scale={}:{}:flags=lanczos,setsar=1",
+                self.fps,
+                if tail { "" } else { ":start_time=0" },
+                self.width,
+                self.height
             ))
             .args([
                 "-c:v",
