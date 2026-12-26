@@ -805,7 +805,7 @@ impl Project {
             return finish(root, timeline, lib.assets, base);
         }
         let mut compiled = finish(root, timeline, Catalog::new(), base)?;
-        compiled.scene.plan = Some(Plan { lib, canvas, bodies, files: Mutex::default() });
+        compiled.scene.plan = Some(Arc::new(Plan { lib, canvas, bodies, files: Mutex::default() }));
         Ok(compiled)
     }
 }

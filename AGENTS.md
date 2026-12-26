@@ -27,6 +27,7 @@ The skill lists every field, so write the scene from it without querying the sch
 - The expression compiler fixes have a one-time budget of 100 net new production lines from the 7,993-line baseline. Only those fixes may take the total above 8,000, up to 8,093 lines.
 - Rigid body physics in `src/rigid.rs` and its hooks has a one-time budget of 150 lines above 8,000. Only that work may take the total up to 8,150 lines.
 - The approved rig, attachment, mesh, pose, ordering and morph work has a one-time allowance of 1,401 net production lines from the 8,149-line baseline, including integration and fixes. The resulting ceiling is 9,550 lines. Unused allowance stays specific to this work.
+- Shared curve maths and parallel CPU export have a one-time budget of 73 net production lines.
 - Director compiles project JSON into Core scenes using assets.rs and motion.rs. Core owns the scene clock, validation, layout, rendering and encoding. Keep preset and template lookup outside Core. The CLI lives in main.rs.
 - Windows and Linux use CPU rendering with FFmpeg. Windows builds use MSVC and the Windows SDK. Debian and Ubuntu builds need g++, pkg-config, libfontconfig1-dev, libfreetype6-dev and a system font such as fonts-dejavu-core. Install FFmpeg with libx264 and AAC and keep it on PATH.
 - Preserve frame-indexed time, clip-local decoding and streaming output. Keep the CLI noninteractive. Do not introduce a browser runtime.

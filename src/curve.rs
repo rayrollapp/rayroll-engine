@@ -182,8 +182,19 @@ impl Curve {
         for edge in 0..=usize::from(ribbon) {
             let explicit = ribbon && self.width.is_none();
             t.side = if explicit { 2. * edge as f64 - 1. } else { 0. };
+            // Time and siblings stay fixed along one edge. A rope also reads other times.
+            // point() sets u and the guide.
+            t.u = f64::NAN;
+            let mut curve = self.clone();
+            if self.rope.is_none() {
+                curve.x.hold(&t, views);
+                curve.y.hold(&t, views);
+                if let Some(Width::Profile(width)) = &mut curve.width {
+                    width.hold(&t, views);
+                }
+            }
             let sample = |time| {
-                let at = |u| self.point(time, u, guide, views);
+                let at = |u| curve.point(time, u, guide, views);
                 if let Some(error) = self.tolerance {
                     let mut v =
                         adaptive(steps, error, |u| at(if closed && u == 1. { 0. } else { u }))?;

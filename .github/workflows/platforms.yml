@@ -1,5 +1,9 @@
 name: Native platform checks
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    paths-ignore: ['README.md', 'examples/**']
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -12,7 +16,7 @@ jobs:
     env:
       RAYROLL_BACKEND: cpu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: rustup update stable --no-self-update
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y g++ ffmpeg fonts-dejavu-core libfontconfig1-dev libfreetype6-dev

@@ -15,7 +15,7 @@ use crate::{
 
 const NO_NUL_PATTERN: &str = "^[^\\u0000]*$";
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
     /// Core output from compile. Allows internal binding programs in expression fields.
@@ -52,7 +52,7 @@ pub struct Scene {
     #[serde(skip)]
     pub(crate) segment: bool,
     #[serde(skip)]
-    pub(crate) plan: Option<crate::director::Plan>,
+    pub(crate) plan: Option<std::sync::Arc<crate::director::Plan>>,
 }
 
 pub(crate) fn normal_speed() -> f64 {
@@ -772,7 +772,20 @@ impl Scene {
 
     /// Validate, then sample computed values on every frame, as an export draws them.
     pub fn validate_frames(&self, base: &Path) -> Result<()> {
-        self.inspect(base, true)
+        // An empty or invalid range has no frames to check.
+        self.inspect(base, false)?;
+        let range = self.output_frames();
+        let size = range.len().div_ceil(crate::media::workers(0)).max(8);
+        std::thread::scope(|scope| {
+            let mut parts = Vec::new();
+            for start in range.clone().step_by(size) {
+                let mut part = self.clone();
+                part.window = Some(start..range.end.min(start.saturating_add(size as u32)));
+                parts.push(scope.spawn(move || part.inspect(base, true)));
+            }
+            // Report the earliest part that fails.
+            parts.into_iter().try_for_each(|part| part.join().unwrap())
+        })
     }
     pub(crate) fn shot(&self, i: usize, base: &Path, frames: bool) -> Result<Node> {
         let mut root = self.nodes[i].clone();

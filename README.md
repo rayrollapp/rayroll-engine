@@ -8,15 +8,27 @@
 <p align="center"><strong>A programmable animation engine built for AI agents.</strong><br>
 Describe the motion in JSON. Render it locally to MP4 or PNG.</p>
 
+[![Watch From a Line](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/from-a-line.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/from-a-line.mp4)
+
+**[From a Line](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/from-a-line.mp4) · 0:41**
+
+A single line becomes a wave, then an ocean. Watch the JSON trace a humpback whale, animate its flipper and send it leaping through the sunrise.
+
+<p align="center">
+  <a href="#animation-demos">All demos</a> ·
+  <a href="#install-for-codex-and-claude-code">Agent setup</a> ·
+  <a href="#render-your-first-scene">Quickstart</a>
+</p>
+
 ## Install for Codex and Claude Code
 
-On macOS or Linux, use Node.js 20+ and the [GitHub CLI](https://cli.github.com/) signed in with access to this private repository. Run this from an empty directory.
+Run this once in a terminal with Node.js 20 or later on macOS or Linux.
 
 ```sh
-gh run download -R rayrollapp/rayroll-engine -n rayroll-installer && npx --yes ./rayroll.tgz install
+npx --yes rayroll install
 ```
 
-Already have this checkout? Run `node install.mjs install` from the repository root. If you prefer the browser, download **rayroll-installer** from the latest successful [installer build](https://github.com/rayrollapp/rayroll-engine/actions/workflows/binaries.yml), unzip it, and run `npx --yes ./rayroll.tgz install` beside the archive.
+You can also download `rayroll.tgz` from the [GitHub release](https://github.com/rayrollapp/rayroll-engine/releases/tag/v0.1.0-alpha.1) and run `npx --yes ./rayroll.tgz install` in the download folder.
 
 The installer selects Apple Silicon or Intel on macOS, or ARM64 or x86-64 on Linux. It installs the native CLI and both skills. No Rust, Cargo or API key is required. Linux needs glibc, Fontconfig and a system font. The CLI uses FFmpeg with libx264 and AAC. Setup reuses a compatible copy or downloads and verifies a [pinned FFmpeg build](https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1).
 
@@ -31,6 +43,62 @@ Start a new chat in your project and try one of these prompts.
 > /rayroll-engine Make an eight-second sunrise over a moving ocean. Save sunrise.json, validate it and render sunrise.mp4.
 
 The agent can now edit the JSON and rerender locally. To check the installation yourself, run `rayroll --help`. If the installer reports a directory missing from PATH, add it to your shell’s PATH.
+
+## Animation demos
+
+[![Watch The Infinite City](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/the-infinite-city.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/the-infinite-city.mp4)
+
+**[The Infinite City · 0:40](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/the-infinite-city.mp4)**
+
+Fly through a neon skyline, pass through an apartment window and pull back above the rooftops. [Read the 946-line city scene](examples/infinite-city.json).
+
+[![Watch From Prompt to Pixels](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/prompt-to-pixels.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/prompt-to-pixels.mp4)
+
+**[From Prompt to Pixels](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/prompt-to-pixels.mp4) · 0:23**
+
+Follow an illustrated Codex workflow from an eight-petal flower to a spinning bloom with 24 petals and shifting colors.
+
+[![Watch Catch a Star](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/catch-a-star.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/catch-a-star.mp4)
+
+**[Catch a Star](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/catch-a-star.mp4) · 0:18**
+
+Watch the arm rig guide a paw to a star while a mesh bends the scarf in the wind.
+
+[![Watch Resonance](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/resonance.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/resonance.mp4)
+
+**[Resonance](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/resonance.mp4) · 0:54**
+
+Sixteen motion studies explore springs, waves, collisions and shape morphs.
+
+[![Watch Perihelion](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/perihelion.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/perihelion.mp4)
+
+**[Perihelion](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/perihelion.mp4) · 0:15**
+
+Orbiting trails trace a shifting pattern of light around a dark center.
+
+[![Watch Loom](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/loom.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/loom.mp4)
+
+**[Loom](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/loom.mp4) · 0:25**
+
+Moving curves form ribbons, woven strands and shapes that morph into one another.
+
+[![Watch Kinetic Atelier](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/kinetic-atelier.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/kinetic-atelier.mp4)
+
+**[Kinetic Atelier](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/kinetic-atelier.mp4) · 0:08**
+
+A mechanical arm releases a glowing ball as a flexible cord swings beside it.
+
+[![Watch Rapier Physics Showcase](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/physics.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/physics.mp4)
+
+**[Rapier Physics Showcase](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/physics.mp4) · 1:16**
+
+Follow a chain reaction through dominoes and a seesaw, then watch 170 balls fall through a pegboard.
+
+[![Watch Eight Engine Tests](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/engine-tests.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/engine-tests.mp4)
+
+**[Eight Engine Tests](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/engine-tests.mp4) · 0:32**
+
+Compare bounce heights, follow a moving target and see how a marker travels along a curve.
 
 ## From a prompt to a physics simulation
 
@@ -111,13 +179,13 @@ rayroll frame hello.json 30 hello.png
 
 ## Explore the physics demo
 
-The [76-second showcase](examples/showcase.json) follows rolling balls, falling dominoes, collapsing stacks and a pegboard. Open [the JSON](examples/showcase.json) and search for `bounce` to compare how much energy each ball retains after impact. From the engine checkout, render your own copy with a new output name.
+The [76-second showcase](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/physics.mp4) follows rolling balls, falling dominoes, collapsing stacks and a pegboard. Open [the JSON](examples/showcase.json) and search for `bounce` to compare how much energy each ball retains after impact. From the engine checkout, render your own copy with a new output name.
 
 ```sh
 rayroll render examples/showcase.json physics.mp4
 ```
 
-macOS uses Metal when available. Linux and Windows use CPU rendering. Check the CLI’s JSON `backend` field to see which renderer ran. Set `RAYROLL_BACKEND` to `cpu`, `metal` or `auto` (default).
+macOS uses Metal when available. Linux uses CPU rendering. Windows binaries are not included in this alpha. Check the CLI’s JSON `backend` field to see which renderer ran. Set `RAYROLL_BACKEND` to `cpu`, `metal` or `auto` (default).
 
 ## Where the skills live
 
@@ -127,4 +195,4 @@ For manual authoring, start with [scene layout](.agents/skills/rayroll-engine/re
 
 ## License
 
-Rayroll Animation Engine and the included authoring skill are licensed under [Apache 2.0](LICENSE). FFmpeg is a separate executable distributed under its own license.
+Rayroll Animation Engine and the included authoring skill are licensed under [Apache 2.0](LICENSE). See the [third-party notices](THIRD-PARTY-NOTICES.txt) for bundled dependencies. FFmpeg is a separate executable distributed under its own license.

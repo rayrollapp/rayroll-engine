@@ -62,7 +62,7 @@ function binary(temp) {
   const file = 'rayroll-' + platform;
   const bundled = join(root, 'prebuilt', file);
   if (existsSync(bundled)) return bundled;
-  // Private checkouts use authenticated Actions artifacts, never a public release.
+  // Source checkouts use authenticated Actions artifacts, never a public release.
   try {
     const id = run('gh', ['run', 'list', '-R', repo, '--workflow', 'binaries.yml', '--branch', 'main',
       '--status', 'success', '--limit', '1', '--json', 'databaseId', '--jq', '.[0].databaseId']);
@@ -70,7 +70,7 @@ function binary(temp) {
     run('gh', ['run', 'download', id, '-R', repo, '--name', file, '--dir', temp]);
     return join(temp, file);
   } catch (e) {
-    throw Error('Cannot download private Actions build. Sign in with gh auth login or use the rayroll.tgz artifact. ' + e.message);
+    throw Error('Cannot download the Actions build. Sign in with gh auth login or use the rayroll.tgz artifact. ' + e.message);
   }
 }
 

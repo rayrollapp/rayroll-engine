@@ -159,3 +159,42 @@ fn malformed_path_returns_json_instead_of_panicking() {
     let msg: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
     assert!(msg["error"].as_str().unwrap().contains("NUL"));
 }
+
+#[test]
+fn parallel_cpu_export_keeps_every_frame_in_order() {
+    let tmp = scratch("order");
+    // A curve that mixes shared and per-point maths, under a color that steps each frame.
+    let input = json!({"width":32,"height":32,"duration":2.5,"fps":10,"background":"#000000",
+        "nodes":[{"kind":"rectangle","fill":"=hsl(0,0,4*round(time*10))"},
+            {"kind":"curve","fill":"#ffffff","curve":{"mode":"ribbon","samples":24,
+                "x":"=32*u","y":"=16+(4+time)*sin(TAU*u+time)","width":"=1+(4+time)*u"}}]});
+    std::fs::write(tmp.0.join("scene.json"), input.to_string()).unwrap();
+    let render = common::cli()
+        .current_dir(&tmp.0)
+        .env("RAYROLL_BACKEND", "cpu")
+        .args(["render", "scene.json", "order.mp4"])
+        .output()
+        .unwrap();
+    assert!(render.status.success(), "{}", String::from_utf8_lossy(&render.stderr));
+    assert!(String::from_utf8_lossy(&render.stdout).contains("cpu-libx264"));
+    let decoded = ffmpeg()
+        .args(["-v", "error", "-i"])
+        .arg(tmp.0.join("order.mp4"))
+        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .output()
+        .unwrap();
+    let corners: Vec<_> = decoded.stdout.chunks(32 * 32).map(|frame| frame[0]).collect();
+    assert_eq!(corners.len(), 25);
+    assert!(corners.is_sorted_by(|a, b| a < b), "{corners:?}");
+}
+
+#[test]
+fn frame_checks_reject_scenes_without_frames() {
+    for (field, value) in [("fps", json!(0)), ("duration", json!(0)), ("duration", json!(-1))] {
+        let mut doc = json!({"width":32,"height":32,"duration":1,"fps":10,"nodes":[]});
+        doc[field] = value;
+        let scene: Scene = serde_json::from_value(doc).unwrap();
+        let error = scene.validate_frames(std::path::Path::new(".")).unwrap_err();
+        assert!(error.to_string().contains(field), "{error}");
+    }
+}

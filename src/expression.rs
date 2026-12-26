@@ -227,9 +227,31 @@ impl Term {
         };
         if value.is_finite() { value } else { f64::NAN }
     }
+
+    /// Replace every part that has a value at `t`. Per-point inputs are NaN there.
+    fn hold(&mut self, t: &Sample, bounds: Option<&Bounds>, slots: &[f64]) {
+        let value = self.eval(t, bounds, slots);
+        let hold = |term: &mut Term| term.hold(t, bounds, slots);
+        match self {
+            _ if value.is_finite() => *self = Self::Number(value),
+            Self::Call(_, args) | Self::Nth(args) => args.iter_mut().for_each(hold),
+            Self::Path(_, call) => [&mut call.0].into_iter().chain(&mut call.2).for_each(hold),
+            Self::Bone(read, _) => read.2.iter_mut().flatten().for_each(hold),
+            _ => {}
+        }
+    }
 }
 
 impl Expression {
+    /// Compute the parts that all points of a curve edge share. Needs `t.u` to be NaN.
+    pub(crate) fn hold(&mut self, t: &Sample, bounds: Option<&Bounds>) {
+        let mut slots = Vec::with_capacity(self.1.len());
+        for term in &mut self.1 {
+            term.hold(t, bounds, &slots);
+            slots.push(term.eval(t, bounds, &slots));
+        }
+    }
+
     pub(crate) fn sample(&self, t: Sample) -> f64 {
         self.evaluate(t, None)
     }

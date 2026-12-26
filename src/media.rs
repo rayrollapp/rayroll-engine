@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 const AUDIO_RATE: u32 = 48_000;
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Audio {
     pub src: String,
@@ -54,8 +54,13 @@ pub fn validate_audio(audio: &Audio, base: &Path, scene: &crate::Scene) -> Resul
     Ok(())
 }
 
+/// Up to eight threads. Each can hold three frames, limited to 512 MiB in total.
+pub(crate) fn workers(frame_bytes: usize) -> usize {
+    let fit = (512 << 20) / (3 * frame_bytes).max(64 << 20);
+    thread::available_parallelism().map_or(1, |n| n.get().min(fit.max(1)))
+}
+
 pub(crate) fn encode_cpu(scene: &crate::Scene, base: &Path, output: &Path) -> Result<()> {
-    let mut renderer = crate::Renderer::with_mode(scene, base, crate::core::Backend::Cpu)?;
     let (width, height, fps) = (scene.width, scene.height, scene.fps);
     let frames = scene.output_frames();
     let frame_bytes = frame_bytes(width, height)?;
@@ -84,18 +89,40 @@ pub(crate) fn encode_cpu(scene: &crate::Scene, base: &Path, output: &Path) -> Re
 
     let mut process = MediaProcess::spawn(&mut command, "encode video")?;
     let mut input = process.child.stdin.take().context("FFmpeg input pipe is closed")?;
-    for i in frames {
-        let rgba = renderer.frame(i).with_context(|| format!("frame {i}"))?;
-        ensure!(rgba.len() == frame_bytes, "expected {frame_bytes} RGBA bytes, got {}", rgba.len());
-        if let Err(error) = input.write_all(rgba) {
-            drop(input);
-            process.check()?;
-            return Err(error).context("write RGBA frame to FFmpeg");
+    // Each worker draws every n-th frame. Bounded queues keep memory flat.
+    let n = workers(frame_bytes).min(frames.len());
+    thread::scope(|scope| {
+        let mut queues = Vec::new();
+        for first in 0..n {
+            let (sender, queue) = std::sync::mpsc::sync_channel(1);
+            let mut turns = frames.clone().skip(first).step_by(n);
+            queues.push(queue);
+            scope.spawn(move || {
+                let mut draw = || -> Result<()> {
+                    let mut renderer =
+                        crate::Renderer::with_mode(scene, base, crate::core::Backend::Cpu)?;
+                    turns.try_for_each(|i| {
+                        let rgba = renderer.frame(i).with_context(|| format!("frame {i}"))?;
+                        Ok(sender.send(Ok(rgba.to_vec()))?)
+                    })
+                };
+                // Sending fails only after the encoder has stopped.
+                draw().or_else(|e| sender.send(Err(e))).ok();
+            });
         }
-        scene.report(i);
-    }
-    drop(input);
-    process.check()?;
+        for (i, queue) in frames.zip(queues.iter().cycle()) {
+            let rgba = queue.recv().context("frame worker stopped")??;
+            ensure!(rgba.len() == frame_bytes, "expected {frame_bytes} RGBA bytes");
+            if let Err(error) = input.write_all(&rgba) {
+                drop(input);
+                process.check()?;
+                return Err(error).context("write RGBA frame to FFmpeg");
+            }
+            scene.report(i);
+        }
+        drop(input);
+        process.check()
+    })?;
     temporary.publish(output)
 }
 
