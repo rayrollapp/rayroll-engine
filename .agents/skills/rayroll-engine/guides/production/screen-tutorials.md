@@ -12,7 +12,7 @@ Start from the action and the supplied screen. Construct the visuals from geomet
 
 ## Worked construction
 
-Run from the repository root with `library/tutorial.json` available. This example uses only its math helpers. `glide(a,b,start,end,t)` eases between values, `pulse(t,peak,halfSpan)` rises to one and returns to zero, `spread(a,b,p)` eases out, `gate(t,period,duty)` cycles between zero and one, and `fitZoom(vw,vh,w,h,pad)` computes a scale. Use positive spans and periods and a duty fraction in [0,1]. If the project already has a library, merge only the functions it needs.
+For the example below, copy `tutorial.json` from the installed skill folder to `library/tutorial.json` beside the scene if missing. The engine repository already includes it. This example uses only its math helpers. `glide(a,b,start,end,t)` eases between values, `pulse(t,peak,halfSpan)` rises to one and returns to zero, `spread(a,b,p)` eases out, `gate(t,period,duty)` cycles between zero and one, and `fitZoom(vw,vh,w,h,pad)` computes a scale. Use positive spans and periods and a duty fraction in [0,1]. If the project already has a library, merge only the functions it needs.
 
 The example draws a field for clarity. For a supplied screen, place its image or video first under the camera and use a transparent guide rectangle for the field. Choose colors and proportions for the brief.
 

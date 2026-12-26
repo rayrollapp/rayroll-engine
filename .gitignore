@@ -13,3 +13,6 @@
 /demo/
 .DS_Store
 .env*
+
+/prebuilt/
+/rayroll*.tgz

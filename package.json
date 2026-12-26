@@ -1,0 +1,12 @@
+{
+  "name": "rayroll",
+  "version": "0.1.0-alpha.1",
+  "private": true,
+  "description": "Install the native Rayroll Animation Engine and agent skills",
+  "license": "Apache-2.0",
+  "engines": { "node": ">=20" },
+  "os": ["darwin", "linux"],
+  "cpu": ["arm64", "x64"],
+  "bin": { "rayroll": "install.mjs" },
+  "files": ["install.mjs", "prebuilt/", ".agents/skills/rayroll-engine/", "library/tutorial.json", "hello.json"]
+}

@@ -1,0 +1,89 @@
+name: Rayroll installer
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, platform: darwin-arm64 }
+          - { runner: macos-15-intel, platform: darwin-x64 }
+          - { runner: ubuntu-22.04, platform: linux-x64 }
+          - { runner: ubuntu-22.04-arm, platform: linux-arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y g++ pkg-config libfontconfig1-dev libfreetype6-dev fonts-dejavu-core
+      - run: rustup update stable --no-self-update
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+          key: native-${{ matrix.platform }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'build.rs', 'src/**') }}
+      - name: Build native CLI
+        run: |
+          test "$(node -p 'process.platform+"-"+process.arch')" = "${{ matrix.platform }}"
+          cargo +stable build --locked --release
+          mkdir prebuilt
+          cp target/release/rayroll prebuilt/rayroll-${{ matrix.platform }}
+      - name: Install without Cargo or system FFmpeg and render outside the checkout
+        run: |
+          export HOME="$RUNNER_TEMP/agent home"
+          mkdir -p "$HOME/.local/bin"
+          node_path="$(command -v node)"
+          PATH="$HOME/.local/bin" "$node_path" install.mjs install
+          export PATH="$HOME/.local/bin:$PATH"
+          cp hello.json "$HOME/"
+          cd "$HOME"
+          test -f .agents/skills/rayroll-engine/SKILL.md
+          test -f .claude/skills/rayroll-engine/SKILL.md
+          rayroll check hello.json
+          rayroll inspect hello.json --at 1 --diagnostics
+          RAYROLL_BACKEND=cpu rayroll render hello.json hello.mp4
+          test -s hello.mp4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rayroll-${{ matrix.platform }}
+          path: prebuilt/rayroll-${{ matrix.platform }}
+          if-no-files-found: error
+
+  installer:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rayroll-*
+          merge-multiple: true
+          path: prebuilt
+      - name: Pack and test the standalone installer
+        run: |
+          test "$(ls prebuilt | wc -l)" -eq 4
+          mv "$(npm pack --silent)" rayroll.tgz
+          export HOME="$RUNNER_TEMP/new-user"
+          mkdir -p "$HOME/.local/bin"
+          export PATH="$HOME/.local/bin:$PATH"
+          npx --yes ./rayroll.tgz install
+          test -f "$HOME/.agents/skills/rayroll-engine/references/fields.md"
+          test -f "$HOME/.claude/skills/rayroll-engine/tutorial.json"
+          rayroll check hello.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rayroll-installer
+          path: rayroll.tgz
+          if-no-files-found: error

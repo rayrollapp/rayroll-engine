@@ -1,6 +1,6 @@
 # rayroll-engine
 
-rayroll-engine renders local JSON scenes with Rust, Skia, Taffy and FFmpeg. Run commands from this directory with stable Rust and Cargo. FFmpeg needs libx264 and AAC. Set `RAYROLL_FFMPEG` to the executable if it is outside PATH. Keep machine-specific paths in the ignored `.cargo/config.toml`.
+rayroll-engine renders local JSON scenes with Rust, Skia, Taffy and FFmpeg. Use the installed `rayroll` CLI for authoring. Only engine development requires stable Rust and Cargo. FFmpeg needs libx264 and AAC. Set `RAYROLL_FFMPEG` to the executable if it is outside PATH. Keep machine-specific paths in the ignored `.cargo/config.toml`.
 
 On macOS, rayroll-engine uses Metal by default and shares MP4 frames with VideoToolbox. Read the CLI result’s `backend` field to see the active path. Set `RAYROLL_BACKEND=metal` to require hardware or `RAYROLL_BACKEND=cpu` for software. The default `auto` allows CPU fallback. The Apple bridge in `src/apple.m` needs the macOS SDK. Run the integration suite with both backend settings when changing `src/metal.rs` or the bridge.
 
@@ -19,7 +19,7 @@ For rayroll-engine scenes, animation, templates, camera work and size optimizati
 
 Choose colors and visual style for the brief. Replace the neutral greys in the skill’s snippets. The skill ships without sample scenes, so keep runnable code inside its pages. Use engine expressions, repeats, components and physics for behavior. Scripts may assemble shots and serialize compact sources. Preserve authored placement, seeds, detail, timing and delivery settings during optimization.
 
-The skill lists every field, so write the scene from it without querying the schema. Save a rough version early, then add detail. Validate the rough and the finished scene with `cargo run --release --quiet --locked -- check scene.json`. Always keep `--release`, since the default build runs several times slower. Only the first build after an engine change takes long. Use `frame scene.json 0 still.png` or `render scene.json out.mp4` in place of `check` only for requested outputs, always to new paths. Never render a preview or export for a template edit. For requested videos inspect motion at contacts and cuts.
+The skill lists every field, so write the scene from it without querying the schema. Save a rough version early, then add detail. Validate the rough and the finished scene with `rayroll check scene.json`. When testing local engine changes, use `cargo run --release --quiet --locked -- check scene.json` instead. Use `frame scene.json 0 still.png` or `render scene.json out.mp4` in place of `check` only for requested outputs, always to new paths. Never render a preview or export for a template edit. For requested videos inspect motion at contacts and cuts.
 
 ## Maintain the engine
 

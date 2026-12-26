@@ -5,6 +5,12 @@ description: Author, revise, debug or compact rayroll-engine JSON scenes, animat
 
 # Build scenes from rules
 
+Run `rayroll` from the user’s project directory. Use the installed executable for every command below. If the shell cannot find it, use the full executable path provided at installation. No Rust toolchain or engine checkout is needed.
+
+- Validate with `rayroll check scene.json`. Read JSON errors on stderr and fix the reported field.
+- Inspect a moment with `rayroll inspect scene.json --at 1.2 --diagnostics`.
+- Only for requested outputs, use `rayroll frame scene.json 30 still.png` or `rayroll render scene.json out.mp4`. Choose a new output path.
+
 rayroll-engine draws what formulas describe. Work out how the subject is built and what moves it, express that once, and let shapes, copies, contacts and light read it. A small change to an existing scene can go straight to its source.
 
 ## Keep the user informed
@@ -97,7 +103,7 @@ The user is waiting. Check the rough version and the finished one, not every edi
 
 Run `check` on the finished file, fix everything it can tell you and stop when it passes. Valid does not mean it looks right.
 
-Produce only what was requested, at new paths. For a requested video choose three or four telling moments, such as the opening, the main contact, a cut and the end. Render each with `cargo run --release --quiet --locked -- frame scene.json 45 still.png`, where 45 is the frame number counted from 0, and look at them together. Ask of each frame:
+Produce only what was requested, at new paths. For a requested video choose three or four telling moments, such as the opening, the main contact, a cut and the end. Render each with `rayroll frame scene.json 45 still.png`, where 45 is the frame number counted from 0, and look at them together. Ask of each frame:
 
 - Does it match the look you announced, viewpoint included, or has it slid back to the expected picture?
 - Would someone who has not read the brief name each thing correctly, or name its lookalike?
