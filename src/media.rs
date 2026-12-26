@@ -1,3 +1,4 @@
+use crate::scene::{Sample, Value, normal_speed};
 use crate::validation::{local_file, nonnegative, not_blank, positive};
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -21,23 +22,31 @@ pub struct Audio {
     pub start: f64,
     #[serde(default)]
     pub trim: f64,
-    #[serde(default = "default_volume")]
-    pub volume: f64,
+    #[serde(default = "crate::scene::one")]
+    pub volume: Value,
+    #[serde(default = "normal_speed")]
+    pub speed: f64,
     pub duration: Option<f64>,
 }
 
-fn default_volume() -> f64 {
-    1.0
-}
-
-pub fn validate_audio(audio: &Audio, base: &Path, total: f64) -> Result<()> {
+pub fn validate_audio(audio: &Audio, base: &Path, scene: &crate::Scene) -> Result<()> {
+    let total = scene.duration;
     not_blank(&audio.src, "audio src")?;
     ensure!(
         audio.start.is_finite() && audio.start >= 0.0 && audio.start < total,
         "audio start must be within the scene"
     );
     nonnegative(audio.trim, "audio trim")?;
-    nonnegative(audio.volume, "audio volume")?;
+    positive(audio.speed * scene.speed, "audio speed")?;
+    ensure!(
+        matches!(audio.volume, Value::Constant(_) | Value::Keyframes(_)),
+        "volume requires a number or keyframes"
+    );
+    audio.volume.validate(
+        audio.duration.unwrap_or((total - audio.start) * audio.speed),
+        "audio volume",
+        &(0.0..=f32::MAX),
+    )?;
     if let Some(span) = audio.duration {
         positive(span, "audio duration")?;
     }
@@ -96,6 +105,7 @@ pub struct Decoder {
     width: u32,
     height: u32,
     fps: u32,
+    speed: f64,
     process: Option<DecoderProcess>,
     pixels: Vec<u8>,
     index: Option<u32>,
@@ -103,7 +113,14 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    pub fn new(path: &Path, trim: f64, width: u32, height: u32, fps: u32) -> Result<Self> {
+    pub fn new(
+        path: &Path,
+        trim: f64,
+        width: u32,
+        height: u32,
+        fps: u32,
+        speed: f64,
+    ) -> Result<Self> {
         nonnegative(trim, "video trim")?;
         ensure!(fps > 0, "video frame rate must be positive");
         let size = frame_bytes(width, height)?;
@@ -117,6 +134,7 @@ impl Decoder {
             width,
             height,
             fps,
+            speed,
             process: None,
             pixels,
             index: None,
@@ -184,7 +202,7 @@ impl Decoder {
     /// `tail` decodes the file's last two seconds on the clip clock, so its final
     /// frame is the one a full playback ends on.
     fn start(&self, index: u32, tail: bool) -> Result<DecoderProcess> {
-        let target = self.trim + f64::from(index) / f64::from(self.fps);
+        let target = self.trim + f64::from(index) * self.speed / f64::from(self.fps);
         let mut command = ffmpeg();
         // Some inputs round seeks to whole frames. Seek early, keeping the original
         // timestamps, then shift by the trim in a time base divisible by the scene fps.
@@ -197,11 +215,13 @@ impl Decoder {
                 "-start_at_zero",
             ]);
         }
-        let offset = if target > 0.0 {
+        // Retime source timestamps before sampling the output grid, including on seeks.
+        let offset = if target > 0.0 || self.speed != 1. {
             format!(
-                "settb=1/{},setpts=PTS-round({}/TB)-{index}*1000000,",
+                "settb=1/{},setpts=round((PTS-round({}/TB))/{})-{index}*1000000,",
                 self.fps * 1_000_000,
-                seconds(self.trim)
+                seconds(self.trim),
+                self.speed
             )
         } else {
             String::new()
@@ -264,7 +284,7 @@ impl DecoderProcess {
 
 /// Configured executable, or the platform's PATH lookup by default.
 pub fn ffmpeg_executable() -> PathBuf {
-    env::var_os("VELORA_FFMPEG").map_or_else(|| "ffmpeg".into(), PathBuf::from)
+    env::var_os("RAYROLL_FFMPEG").map_or_else(|| "ffmpeg".into(), PathBuf::from)
 }
 
 fn ffmpeg() -> Command {
@@ -288,7 +308,7 @@ impl MediaProcess {
             .with_context(|| format!("start {program} to {action}"))?;
         let mut process = Self { child, stderr: None, action };
         let stderr = process.child.stderr.take().context("FFmpeg error pipe is missing")?;
-        let reader = thread::Builder::new().name("velora-ffmpeg-stderr".into());
+        let reader = thread::Builder::new().name("rayroll-ffmpeg-stderr".into());
         process.stderr =
             Some(reader.spawn(move || collect_stderr(stderr)).context("read FFmpeg diagnostics")?);
         Ok(process)
@@ -353,7 +373,7 @@ impl TemporaryOutput {
         let name = output.file_name().context("MP4 output needs a file name")?;
         loop {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let candidate = format!(".velora-{}-{id}.mp4", std::process::id());
+            let candidate = format!(".rayroll-{}-{id}.mp4", std::process::id());
             if name == candidate.as_str() {
                 continue;
             }
@@ -392,14 +412,17 @@ fn samples(time: f64) -> u64 {
     (time * f64::from(AUDIO_RATE)).round() as u64
 }
 
-struct Clip {
+struct Clip<'a> {
     path: PathBuf,
     delay: u64,
     length: u64,
     trim: f64,
-    volume: f64,
+    volume: &'a Value,
+    speed: f64,
+    skip: u64,
+    source_duration: Option<f64>,
 }
-impl Clip {
+impl Clip<'_> {
     // Give compressed audio a second of decoder preroll, then cut on the
     // same 48 kHz sample grid in both the streaming and disk mixers.
     fn input(&self, cmd: &mut Command) -> String {
@@ -409,12 +432,28 @@ impl Clip {
         }
         cmd.arg("-i").arg(&self.path);
         let start = samples(self.trim - seek);
-        let end = start + self.length;
-        let volume = self.volume;
-        format!(
-            "aformat=sample_rates={AUDIO_RATE}:channel_layouts=stereo,\
-                 atrim=start_sample={start}:end_sample={end},asetpts=PTS-STARTPTS,volume={volume}"
-        )
+        let mut filter = format!(
+            "aformat=sample_rates={AUDIO_RATE}:channel_layouts=stereo,atrim=start_sample={start}"
+        );
+        if self.speed != 1. {
+            // Keep tempo analysis anchored at the original cue even in partial exports.
+            if let Some(span) = self.source_duration {
+                filter.push_str(&format!(",atrim=end_sample={}", samples(span)));
+            }
+            filter.push_str(",asetpts=PTS-STARTPTS,apad=pad_len=4096");
+            let mut rate = self.speed;
+            while rate != 1. {
+                let step = rate.clamp(0.5, 2.);
+                filter.push_str(&format!(",atempo={step}"));
+                rate /= step;
+            }
+            filter.push_str(&format!(",atrim=start_sample={}", self.skip));
+        }
+        filter.push_str(&format!(",atrim=end_sample={},asetpts=PTS-STARTPTS", self.length));
+        if let Value::Constant(gain) = self.volume {
+            filter.push_str(&format!(",volume={gain}"));
+        }
+        filter
     }
 }
 
@@ -436,6 +475,7 @@ fn mix(clips: &[Clip], total: u64, output: &Path) -> Result<TemporaryOutput> {
         let mut process = MediaProcess::spawn(&mut cmd, "mix audio")?;
         let mut pipe = BufReader::new(process.child.stdout.take().context("missing audio pipe")?);
         file.seek(SeekFrom::Start(clip.delay * 8))?;
+        let mut position = clip.skip;
         loop {
             buffer.clear();
             let n = pipe.by_ref().take(65536).read_to_end(&mut buffer)?;
@@ -445,11 +485,20 @@ fn mix(clips: &[Clip], total: u64, output: &Path) -> Result<TemporaryOutput> {
             ensure!(n % 8 == 0, "incomplete stereo sample");
             file.read_exact(&mut previous[..n])?;
             file.seek_relative(-(n as i64))?;
-            for (a, b) in
-                buffer[..n].as_chunks_mut::<4>().0.iter_mut().zip(previous.as_chunks::<4>().0)
+            for (frame, old) in
+                buffer.as_chunks_mut::<8>().0.iter_mut().zip(previous.as_chunks::<8>().0)
             {
-                let sum = f32::from_le_bytes(*a) + f32::from_le_bytes(*b);
-                a.copy_from_slice(&sum.to_le_bytes());
+                let gain = if matches!(clip.volume, Value::Keyframes(_)) {
+                    let t = Sample::new(position as f64 * clip.speed / f64::from(AUDIO_RATE));
+                    clip.volume.sample(t).max(0.)
+                } else {
+                    1.
+                };
+                for (a, b) in frame.as_chunks_mut::<4>().0.iter_mut().zip(old.as_chunks::<4>().0) {
+                    let sum = f32::from_le_bytes(*a) * gain + f32::from_le_bytes(*b);
+                    a.copy_from_slice(&sum.to_le_bytes());
+                }
+                position += 1;
             }
             file.write_all(&buffer[..n])?;
         }
@@ -470,18 +519,27 @@ fn add_audio(
     let total = samples(range.len() as f64 / f64::from(scene.fps));
     let mut clips = vec![];
     for track in &scene.audio {
-        let start = samples(track.start);
+        let speed = scene.speed * track.speed;
+        let start = samples(track.start / scene.speed);
         let first = start.max(origin);
-        let last =
-            samples((track.start + track.duration.unwrap_or(scene.duration)).min(scene.duration))
-                .min(origin + total);
+        let last = samples(
+            track
+                .duration
+                .map_or(scene.duration, |d| track.start + d / track.speed)
+                .min(scene.duration)
+                / scene.speed,
+        )
+        .min(origin + total);
         if last > first {
             clips.push(Clip {
                 path: local_file(&base.join(&track.src))?,
                 delay: first - origin,
                 length: last - first,
-                trim: track.trim + (first - start) as f64 / rate,
-                volume: track.volume,
+                trim: track.trim + if speed == 1. { (first - start) as f64 / rate } else { 0. },
+                volume: &track.volume,
+                speed,
+                skip: first - start,
+                source_duration: track.duration,
             });
         }
     }
@@ -503,7 +561,8 @@ fn add_audio(
             "-af",
             &format!("atrim=end_sample={total}"),
         ]);
-    } else if clips.len() > 16
+    } else if clips.iter().any(|c| matches!(c.volume, Value::Keyframes(_)))
+        || clips.len() > 16
         || clips.iter().map(|c| c.delay).sum::<u64>() > 30 * u64::from(AUDIO_RATE)
         || clips.iter().map(|c| c.path.as_os_str().len()).sum::<usize>() > 16000
     {

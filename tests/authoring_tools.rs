@@ -1,7 +1,7 @@
 pub mod common;
+use rayroll::{Renderer, Scene, director::compile};
 use serde_json::{Value, json};
 use std::path::Path;
-use velora::{Renderer, Scene, director::compile};
 
 fn document(nodes: Value) -> Value {
     json!({"width":64,"height":64,"fps":20,"duration":2,"nodes":nodes})
@@ -26,7 +26,7 @@ fn frames(document: Value, indices: &[u32]) -> Vec<Vec<u8>> {
     indices.iter().map(|&i| renderer.frame(i).unwrap().to_vec()).collect()
 }
 fn x0(nodes: &[Value], i: usize) -> f32 {
-    serde_json::from_value::<velora::scene::Value>(nodes[i]["x"].clone()).unwrap().at(0.)
+    serde_json::from_value::<rayroll::scene::Value>(nodes[i]["x"].clone()).unwrap().at(0.)
 }
 
 #[test]

@@ -1,0 +1,9 @@
+{
+  "props":{"rings":3,"delay":0.18,"radius":94,"ratio":0.19,"life":1.8},
+  "nodes":[
+    {"kind":"ellipse","repeat":"${rings}","fill":"${clear}","stroke":"${ink}",
+     "vars":{"p":"=clamp((time-index*${delay})/${life},0,1)","r":"=${radius}*(.04+.96*(1-(1-p)*(1-p)))"},
+     "x":"=-r","y":"=-r*${ratio}","width":"=2*r","height":"=2*r*${ratio}",
+     "stroke_width":"=2.1-1.5*p","opacity":"=.78*smoothstep(0,.05,p)*(1-p)*(1-p)"}
+  ]
+}

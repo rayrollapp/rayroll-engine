@@ -7,7 +7,7 @@
 // single frame and retains its Core Video resources even if export is cancelled.
 enum { MaxFramesInFlight = 3 };
 
-@interface VeloraFrame : NSObject {
+@interface RayrollFrame : NSObject {
 @public
     CVMetalTextureRef texture;
     CVPixelBufferRef pixels;
@@ -17,14 +17,14 @@ enum { MaxFramesInFlight = 3 };
 }
 @end
 
-@implementation VeloraFrame
+@implementation RayrollFrame
 - (void)dealloc {
     if (texture) CFRelease(texture);
     if (pixels) CFRelease(pixels);
 }
 @end
 
-@interface VeloraTarget : NSObject {
+@interface RayrollTarget : NSObject {
 @public
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
@@ -32,8 +32,8 @@ enum { MaxFramesInFlight = 3 };
     AVAssetWriterInput *input;
     AVAssetWriterInputPixelBufferAdaptor *adaptor;
     CVMetalTextureCacheRef cache;
-    VeloraFrame *current;
-    NSMutableArray<VeloraFrame *> *pending;
+    RayrollFrame *current;
+    NSMutableArray<RayrollFrame *> *pending;
     size_t width, height;
     NSDictionary *pixelAttributes;
     int fps;
@@ -41,7 +41,7 @@ enum { MaxFramesInFlight = 3 };
 }
 @end
 
-@implementation VeloraTarget
+@implementation RayrollTarget
 - (void)dealloc {
     if (cache) CFRelease(cache);
     if (writer.status == AVAssetWriterStatusWriting) [writer cancelWriting];
@@ -49,7 +49,7 @@ enum { MaxFramesInFlight = 3 };
 @end
 
 void *vel_create(void **device, void **queue) {
-    VeloraTarget *t = [VeloraTarget new];
+    RayrollTarget *t = [RayrollTarget new];
     t->device = MTLCreateSystemDefaultDevice();
     t->queue = [t->device newCommandQueue];
     if (!t->queue) return NULL;
@@ -59,18 +59,18 @@ void *vel_create(void **device, void **queue) {
 }
 
 void vel_drop(void *ptr) {
-    VeloraTarget *t = (__bridge_transfer VeloraTarget *)ptr;
+    RayrollTarget *t = (__bridge_transfer RayrollTarget *)ptr;
     (void)t;
 }
 
-static const char *failure(VeloraTarget *t, NSString *message) {
+static const char *failure(RayrollTarget *t, NSString *message) {
     t->error = [NSString stringWithFormat:@"%@ (%@)", message,
                 t->writer.error.localizedDescription ?: @"hardware backend"];
     return t->error.UTF8String;
 }
 
 const char *vel_start(void *ptr, const char *path, int width, int height, int fps) {
-    VeloraTarget *t = (__bridge VeloraTarget *)ptr;
+    RayrollTarget *t = (__bridge RayrollTarget *)ptr;
     @try {
         t->fps = fps;
         t->pending = [NSMutableArray arrayWithCapacity:MaxFramesInFlight];
@@ -118,8 +118,8 @@ const char *vel_start(void *ptr, const char *path, int width, int height, int fp
     } @catch (NSException *ex) { return failure(t, ex.reason); }
 }
 
-static const char *drain_oldest(VeloraTarget *t) {
-    VeloraFrame *frame = t->pending.firstObject;
+static const char *drain_oldest(RayrollTarget *t) {
+    RayrollFrame *frame = t->pending.firstObject;
     if (dispatch_semaphore_wait(frame->ready, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)))
         return failure(t, [NSString stringWithFormat:@"Metal frame %u timed out", frame->index]);
     if (frame->gpuError)
@@ -139,9 +139,9 @@ static const char *drain_oldest(VeloraTarget *t) {
 }
 
 const char *vel_texture(void *ptr, void **result) {
-    VeloraTarget *t = (__bridge VeloraTarget *)ptr;
+    RayrollTarget *t = (__bridge RayrollTarget *)ptr;
     @try {
-        VeloraFrame *frame = [VeloraFrame new];
+        RayrollFrame *frame = [RayrollFrame new];
         frame->ready = dispatch_semaphore_create(0);
         if (t->writer.status != AVAssetWriterStatusWriting)
             return failure(t, @"VideoToolbox writer unavailable");
@@ -162,13 +162,13 @@ const char *vel_texture(void *ptr, void **result) {
 }
 
 const char *vel_submit(void *ptr, uint32_t index) {
-    VeloraTarget *t = (__bridge VeloraTarget *)ptr;
+    RayrollTarget *t = (__bridge RayrollTarget *)ptr;
     @try {
         // Skia has committed this frame on the same queue. A marker after it
         // lets us wait for the oldest frame without synchronizing newer draws.
         id<MTLCommandBuffer> marker = [t->queue commandBuffer];
         if (!marker) return failure(t, @"Cannot create Metal completion marker");
-        VeloraFrame *frame = t->current;
+        RayrollFrame *frame = t->current;
         frame->index = index;
         [marker addCompletedHandler:^(id<MTLCommandBuffer> buffer) {
             if (buffer.status != MTLCommandBufferStatusCompleted)
@@ -183,7 +183,7 @@ const char *vel_submit(void *ptr, uint32_t index) {
 }
 
 const char *vel_finish(void *ptr, uint32_t frames) {
-    VeloraTarget *t = (__bridge VeloraTarget *)ptr;
+    RayrollTarget *t = (__bridge RayrollTarget *)ptr;
     @try {
         while (t->pending.count) {
             const char *error = drain_oldest(t);

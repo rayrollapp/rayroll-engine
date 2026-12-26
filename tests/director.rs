@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 pub mod common;
+use rayroll::{Renderer, Scene, director::compile};
 use std::{fs, path::Path};
-use velora::{Renderer, Scene, director::compile};
 
 #[test]
 fn templates_compile_to_reusable_core_scenes() {

@@ -1,8 +1,15 @@
 # Motion bases
 
-`motion.json` is one library with five components and a few small maths helpers. Point a scene at it with `"library": "motion.json"` (the path is relative to the scene). A scene takes only one library, so to add your own functions, copy `motion.json` and extend the copy.
+`motion.json` is one library with four components and a few small maths helpers. Point a scene at it with `"library": "motion.json"` (the path is relative to the scene). A scene takes only one library, so to add your own functions, copy `motion.json` and extend the copy.
 
-Each demo here passes `velora check`. Videos and stills are in `preview/`.
+Choose colors from the project brief. Supply color inputs in the caller’s `props` or the project’s `params`. Examples use `${role}` slots. Bind every role before use, including a fully transparent `clear` for unfilled paths. HSL inputs are numeric.
+
+| Component | Required palette inputs |
+|---|---|
+| `particles` | `hue`, `hue2`, `sat`, `light`, `light2` |
+| `ball` | `fill`, `mark` |
+| `wander` | `hue`, `huevar`, `sat`, `light` |
+| `walker` | `limb`, `far`, `body`, `head`, `clear` |
 
 ## How the reuse works
 
@@ -42,7 +49,8 @@ Props: `collider`, `n` (count), `every` (seconds between first births), `life`, 
 
 ```json
 {"use": "particles", "props": {
-  "collider": {"kind": "path", "id": "wall", "path": "M60 150 L250 205", "stroke": "#FFFFFF", "stroke_width": 2, "fill": "#00000000"},
+  "collider": {"kind": "path", "id": "wall", "path": "M60 150 L250 205", "stroke": "${obstacle}", "stroke_width": 2, "fill": "${clear}"},
+  "hue": "${rainHue}", "hue2": "${rainHue2}", "sat": "${rainSat}", "light": "${rainLight}", "light2": "${rainLight2}",
   "n": 100, "every": 0.025, "life": 2.5, "x0": 40, "y0": -10, "x1": 600, "y1": -10,
   "speed": 260, "angle": 90, "g": 900, "e": 0.45, "mu": 0.15, "size": 5}}
 ```
@@ -53,7 +61,6 @@ Limits:
 - Colour is HSL numbers, not hex, because colour changes with age.
 - Cost: 300 particles for 5 s took about 9 s to check and 18 s to render here.
 
-Demo: `particles-demo.json` (rain with wind onto two thin planks and a bowl, plus a point fountain hitting the bowl's underside).
 
 ## 2. Solid body: `ball`
 
@@ -63,8 +70,8 @@ Props: `collider`, `r`, `x y` (centre), `vx vy`, `spin` (rad/s, clockwise), `g`,
 
 ```json
 {"use": "ball", "props": {
-  "collider": {"kind": "path", "id": "wall", "path": "M0 80 L120 80 L120 112 L185 112 L185 160 L300 160", "stroke": "#FFFFFF", "stroke_width": 3, "fill": "#00000000"},
-  "r": 16, "x": 30, "y": 63, "vx": 110, "e": 0.45, "mu": 0.6}}
+  "collider": {"kind": "path", "id": "wall", "path": "M0 80 L120 80 L120 112 L185 112 L185 160 L300 160", "stroke": "${obstacle}", "stroke_width": 3, "fill": "${clear}"},
+  "fill": "${ball}", "mark": "${mark}", "r": 16, "x": 30, "y": 63, "vx": 110, "e": 0.45, "mu": 0.6}}
 ```
 
 Limits:
@@ -73,7 +80,6 @@ Limits:
 - The ball should move less than its radius per tick (`r*120` px/s). A crossing guard catches most faster cases.
 - Children of the ball are drawn in a group placed by the state. Add your own markings by copying the component.
 
-Demo: `ball-demo.json` (uneven stairs into a bowl).
 
 ## 3. Flow: `particles` with curl, plus `wander`
 
@@ -85,7 +91,7 @@ Use `particles` with negative `g` (rising), high `drag`, `curl` for swirling, an
 {"use": "particles", "blur": 6, "props": {
   "n": 170, "every": 0.026, "life": 4.6, "x0": 135, "y0": 312, "x1": 175, "y1": 312,
   "speed": 60, "angle": -90, "spread": 90, "g": -125, "drag": 1.2, "curl": 180, "cscale": 0.009,
-  "e": 0, "size": 16, "grow": 2.2, "hue": 210, "hue2": 210, "sat": 8, "light": 72, "light2": 47,
+  "e": 0, "size": 16, "grow": 2.2, "hue": "${smokeHue}", "hue2": "${smokeHue2}", "sat": "${smokeSat}", "light": "${smokeLight}", "light2": "${smokeLight2}",
   "alpha": 0.4, "fadein": 0.1, "fadeout": 0.7}}
 ```
 
@@ -100,6 +106,7 @@ Props: `collider`, `n`, `seed`, spawn box `x0 y0 x1 y1`, region `cx cy rx ry`, `
 ```json
 {"use": "wander", "props": {
   "collider": {"kind": "path", "id": "wall", "path": "M240 120 C300 60 420 90 430 160 C440 230 340 260 280 240 C220 220 200 160 240 120 Z", "opacity": 0},
+  "hue": "${wanderHue}", "huevar": "${wanderHuevar}", "sat": "${wanderSat}", "light": "${wanderLight}",
   "n": 40, "x0": 20, "y0": 20, "x1": 190, "y1": 340, "speed": 75, "look": 28, "keep": 8}}
 ```
 
@@ -107,7 +114,6 @@ Limits:
 - No neighbour lookup, so no fluid pressure, no flocking and no crowd spacing. Smoke is a look, not a fluid. Agents overlap one another.
 - Do not spawn agents inside a closed shape. The guard would keep them inside it.
 
-Demos: `flow-demo.json` (smoke under a ceiling, fire), `wander-demo.json`.
 
 ## 4. Human rig: `walker`
 
@@ -117,7 +123,8 @@ Props: `ground` (a path or curve with `"id": "ground"`), `gy` (rough ground heig
 
 ```json
 {"use": "walker", "props": {
-  "ground": {"kind": "path", "id": "ground", "path": "M-50 200 Q160 170 320 195 T700 185", "stroke": "#6F8C7A", "stroke_width": 3, "fill": "#00000000"},
+  "ground": {"kind": "path", "id": "ground", "path": "M-50 200 Q160 170 320 195 T700 185", "stroke": "${groundColor}", "stroke_width": 3, "fill": "${clear}"},
+  "limb": "${limb}", "far": "${far}", "body": "${body}", "head": "${head}", "clear": "${clear}",
   "x": 40, "gy": 190, "speed": 96, "stride": 104, "size": 120}}
 ```
 
@@ -126,7 +133,5 @@ Run: `"speed": 230, "stride": 150, "duty": 0.3, "lift": 0.22, "bob": 0.035, "lea
 Limits:
 - Keep `stride*duty/2` well under the leg length (0.52 × size), or the legs stretch at contact.
 - Gentle slopes only. On steep ground the toe stays level and the hip may be out of reach.
-- Side view only. The far limbs are drawn darker.
+- Side view only. Use the far limb color to separate overlapping limbs.
 - Turning, stopping and starting are not built in. `speed` is constant and must not be 0 (direction is `speed/abs(speed)`). For standing, use another pose.
-
-Demo: `walker-demo.json` (walk on a wavy path, run on flat ground).

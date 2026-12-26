@@ -1,0 +1,13 @@
+{
+  "props":{"n":56,"span":140,"speed":220,"gravity":780,"seed":43,"size":2.4},
+  "nodes":[
+    {"kind":"ellipse","repeat":"${n}","fill":"${ink}",
+     "vars":{"k":"=index+${seed}","lane":"=random(k,-.5,.5)","v":"=${speed}*random(k+200,.28,1)",
+       "vx":"=${speed}*(lane*.72+random(k+400,-.42,.42))","life":"=2*v/${gravity}",
+       "t":"=(time+random(k+600)*life)%(life+.04)","phase":"=t/life",
+       "vy":"=${gravity}*t-v","d":"=${size}*random(k+800,.6,1.4)","len":"=d+.012*length(vx,vy)"},
+     "x":"=lane*${span}+vx*t-len/2","y":"=.5*${gravity}*t*t-v*t-d/2",
+     "width":"=len","height":"=d","rotation":"=angle(0,0,vx,vy)",
+     "opacity":"=.9*smoothstep(0,.08,phase)*(1-smoothstep(.68,1,phase))"}
+  ]
+}

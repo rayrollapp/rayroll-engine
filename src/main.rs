@@ -1,4 +1,9 @@
 use anyhow::{Context, Result, bail, ensure};
+use rayroll::{
+    Renderer,
+    director::{self, Library, Project},
+    frame_png_backend, render_mp4_backend,
+};
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -6,13 +11,8 @@ use std::{
     path::Path,
     process::ExitCode,
 };
-use velora::{
-    Renderer,
-    director::{self, Library, Project},
-    frame_png_backend, render_mp4_backend,
-};
 
-const USAGE: &str = "velora schema [project|library] | compile SCENE | inspect SCENE [--at SECONDS] | check SCENE | frame SCENE INDEX OUTPUT.png | render SCENE OUTPUT.mp4 [--from SECONDS] [--to SECONDS] [--progress] [--cache DIR]";
+const USAGE: &str = "rayroll schema [project|library] | compile SCENE | inspect SCENE [--at SECONDS [--diagnostics [--visible ID | --hidden ID]...]] | check SCENE | frame SCENE INDEX OUTPUT.png | render SCENE OUTPUT.mp4 [--from SECONDS] [--to SECONDS] [--progress] [--cache DIR]";
 
 fn main() -> ExitCode {
     let mut out = io::BufWriter::new(io::stdout().lock());
@@ -38,6 +38,7 @@ fn run(out: &mut impl Write) -> Result<Value> {
         .collect::<Result<Vec<_>>>()?;
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let mut at = None;
+    let mut diagnostics = None;
     let mut cache = None;
     let (mut from, mut to, mut progress) = (None, None, false);
     let (input, output, index) = match words.as_slice() {
@@ -50,6 +51,15 @@ fn run(out: &mut impl Write) -> Result<Value> {
             );
         }
         ["check" | "compile" | "inspect", input] => (*input, None, None),
+        ["inspect", input, "--at", time, "--diagnostics", flags @ ..] => {
+            let mut expected = Vec::new();
+            for pair in flags.chunks(2) {
+                let [flag @ ("--visible" | "--hidden"), id] = pair else { bail!(USAGE) };
+                expected.push((*id, *flag == "--visible"));
+            }
+            diagnostics = Some((time.parse()?, expected));
+            (*input, None, None)
+        }
         ["inspect", input, "--at", time] => {
             at = Some(time.parse()?);
             (*input, None, None)
@@ -107,6 +117,9 @@ fn run(out: &mut impl Write) -> Result<Value> {
                 return Ok(Value::Null);
             }
             "inspect" => {
+                if let Some((t, expected)) = diagnostics {
+                    return compiled.scene.diagnose(base, t, &expected);
+                }
                 compiled.scene.validate(base)?;
                 return Ok(compiled.inspect());
             }
@@ -120,7 +133,7 @@ fn run(out: &mut impl Write) -> Result<Value> {
     compiled.timeline.clear();
     scene.progress = progress;
     if from.is_some() || to.is_some() {
-        scene.select(from.unwrap_or(0.), to.unwrap_or(scene.duration))?;
+        scene.select(from.unwrap_or(0.), to.unwrap_or(scene.playback_duration()))?;
     }
     let mut backend = None;
     let (width, height, fps, frames) =
@@ -137,7 +150,7 @@ fn run(out: &mut impl Write) -> Result<Value> {
             if i < scene.frames() {
                 scene.select(
                     f64::from(i) / f64::from(fps),
-                    (f64::from(i + 1) / f64::from(fps)).min(scene.duration),
+                    (f64::from(i + 1) / f64::from(fps)).min(scene.playback_duration()),
                 )?;
             }
             let (png, used) = frame_png_backend(scene, base, i)?;
@@ -145,7 +158,7 @@ fn run(out: &mut impl Write) -> Result<Value> {
             fs::File::create_new(path)?.write_all(&png)?;
         } else {
             backend = Some(match cache {
-                Some(dir) => velora::core::cached(compiled, base, path, dir)?,
+                Some(dir) => rayroll::core::cached(compiled, base, path, dir)?,
                 None => render_mp4_backend(scene, base, path)?,
             });
         }

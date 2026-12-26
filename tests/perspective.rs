@@ -1,7 +1,7 @@
 pub mod common;
+use rayroll::{Renderer, Scene};
 use serde_json::json;
 use std::path::Path;
-use velora::{Renderer, Scene};
 
 fn scene(nodes: serde_json::Value) -> Scene {
     let mut scene = common::scene(nodes, 64, 10, 1.);

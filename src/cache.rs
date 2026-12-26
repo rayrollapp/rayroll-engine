@@ -79,7 +79,7 @@ pub fn cached(
     project.json["audio"] = Value::Null;
     let mut common = DefaultHasher::new();
     digest(&std::env::current_exe()?)?.hash(&mut common);
-    std::env::var_os("VELORA_BACKEND").hash(&mut common);
+    std::env::var_os("RAYROLL_BACKEND").hash(&mut common);
     media::ffmpeg_executable().hash(&mut common);
     project.json.hash(&mut common);
     let mut files = HashMap::new();
@@ -153,7 +153,7 @@ pub fn cached(
             fs::remove_file(part)?;
             (mode, name)
         };
-        ensure!(backend.is_none_or(|b| b == mode), "mixed encoders, select a fixed VELORA_BACKEND");
+        ensure!(backend.is_none_or(|b| b == mode), "mixed encoders, set RAYROLL_BACKEND");
         backend = Some(mode);
         list.push_str(&format!(
             "file {key}/{name}\nduration {:.9}\n",

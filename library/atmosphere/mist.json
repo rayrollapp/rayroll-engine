@@ -1,0 +1,9 @@
+{
+  "props":{"span":320,"rise":56,"drift":42,"n":13,"life":4,"seed":8},
+  "nodes":[
+    {"kind":"ellipse","repeat":"${n}","fill":"${tint}",
+     "vars":{"k":"=${seed}+index","p":"=(time/${life}+index/count)%1","r":"=${span}*(.12+.15*p)*random(k+98,.65,1.25)"},
+     "width":"=2*r","height":"=.82*r","x":"=random(k,-.5,.5)*${span}+${drift}*p-r",
+     "y":"=-${rise}*p-.41*r","opacity":"=.24*sin(PI*p)*sin(PI*p)"}
+  ]
+}

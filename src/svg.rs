@@ -289,7 +289,7 @@ fn static_references(text: &str, mut err: roxmltree::Error) -> Result<Cow<'_, [u
                 let uri = if prefix == "xlink" {
                     "http://www.w3.org/1999/xlink".to_owned()
                 } else {
-                    format!("urn:velora:{prefix}")
+                    format!("urn:rayroll:{prefix}")
                 };
                 body.insert_str(4, &format!(" xmlns:{prefix}='{uri}'"));
             }

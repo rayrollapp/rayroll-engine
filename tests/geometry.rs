@@ -1,8 +1,8 @@
 pub mod common;
 use common::scene;
+use rayroll::Renderer;
 use serde_json::{Value, json};
 use std::path::Path;
-use velora::Renderer;
 
 fn lit(frame: &[u8], x: usize, y: usize) -> bool {
     frame[(y * 64 + x) * 4] > 128
@@ -239,7 +239,7 @@ fn release_schedules_repeated_impacts_from_the_actual_launch() {
       "nodes":[{"kind":"ellipse","repeat":2,"stagger":0.1,"duration":2,
         "x":"=10*index+20*time","y":"=10*time","release":{"at":0.5,"acceleration":[0,20]},
         "on_impact":{"boundary_y":27,"point":[1,2],"use":"ring"}}]});
-    let result = velora::director::compile(doc, base).unwrap();
+    let result = rayroll::director::compile(doc, base).unwrap();
     result.scene.validate_frames(base).unwrap();
     let nodes = result.json["nodes"].as_array().unwrap();
     assert_eq!(nodes.len(), 4);

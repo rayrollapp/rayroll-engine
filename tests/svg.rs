@@ -1,6 +1,6 @@
 pub mod common;
+use rayroll::{Renderer, Scene};
 use serde_json::{Value, json};
-use velora::{Renderer, Scene};
 
 fn fixture(body: &str, tracks: Value) -> (common::Scratch, Scene) {
     let tmp = common::scratch("svg");
@@ -464,7 +464,7 @@ fn library_poses_use_layer_time_and_allow_local_overrides() {
                     {"clip":"slide","start":0.3,"weight":"=progress"},
                     {"clip":"raise","start":0.3,"weight":0.5,"additive":true}]}},
             "elements":[{"target":"#part","attach":{"bone":"arm"}}]}]});
-    let compiled = velora::director::compile(input, &dir.0).unwrap();
+    let compiled = rayroll::director::compile(input, &dir.0).unwrap();
     compiled.scene.validate_frames(&dir.0).unwrap();
     let mut r = Renderer::new(&compiled.scene, &dir.0).unwrap();
     assert_eq!(pixel(r.frame(2).unwrap(), 12, 12), [255; 3]);

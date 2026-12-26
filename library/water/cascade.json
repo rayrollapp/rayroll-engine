@@ -1,0 +1,18 @@
+{
+  "props":{"span":150,"fall":216,"speed":76,"gravity":780,"strands":38,"seed":15,"sway":4},
+  "nodes":[
+    {"kind":"curve","fill":"${base}","opacity":0.76,
+     "curve":{"mode":"ribbon","samples":28,"x":"=${span}*(.5+side*(.5+.08*u))","y":"=${fall}*u"}},
+    {"kind":"curve","repeat":"${strands}","fill":"${ink}",
+     "vars":{"k":"=index+${seed}","lane":"=(index+random(k,.15,.85))/count",
+       "age":"=time-2*${fall}*u/(sqrt(${speed}*${speed}+2*${gravity}*${fall}*u)+${speed})",
+       "foam":"=noise2(14*lane,age*3)+.3*noise2(44*lane,age*10)"},
+     "opacity":"=random(k+130,.38,.88)",
+     "curve":{"mode":"ribbon","samples":36,"smooth":true,
+       "x":"=${span}*(.5+(lane-.5)*(1+.16*u))+${sway}*u*noise2(lane*15,age*3)",
+       "y":"=${fall}*u","width":"=${span}/count*(.6+u)*max(.04,.64+foam)"}},
+    {"kind":"ellipse","repeat":8,"width":"=${span}*.27","height":"=${fall}*.085",
+     "x":"=${span}*(index/7-.135)","y":"=${fall}*(.95+.012*sin(5*time+index))",
+     "fill":"${ink}","opacity":0.72}
+  ]
+}

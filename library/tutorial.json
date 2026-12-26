@@ -1,0 +1,253 @@
+{
+  "functions": {
+    "glide": {"args":["a","b","start","end","t"], "body":"lerp(a,b,smoothstep(start,end,t))"},
+    "pulse": {"args":["t","peak","halfSpan"], "body":"1-smoothstep(0,halfSpan,abs(t-peak))"},
+    "spread": {"args":["a","b","p"], "body":"lerp(a,b,1-pow(1-clamp(p,0,1),2))"},
+    "gate": {"args":["t","period","duty"], "body":"1-floor((t/period)%1+1-duty)"},
+    "fitZoom": {"args":["vw","vh","w","h","pad"], "body":"min(vw/(w+2*pad),vh/(h+2*pad))"}
+  },
+  "components": {
+    "cursor": {
+      "props": {
+        "press": 0
+      },
+      "nodes": [
+        {
+          "kind": "path",
+          "path": "M1 1L1 24L7 18L12 29L17 27L12 16L21 16Z",
+          "width": 22,
+          "height": 30,
+          "anchor_x": 0,
+          "anchor_y": 0,
+          "scale": "=1-.14*${press}",
+          "stroke": "${edge}",
+          "fill": "${ink}",
+          "stroke_width": 1.8,
+          "stroke_join": "round"
+        }
+      ]
+    },
+    "click": {
+      "props": {
+        "radius": 26
+      },
+      "nodes": [
+        {
+          "kind": "ellipse",
+          "vars": {
+            "r": "=${radius}*(1-.84*(1-progress)*(1-progress))"
+          },
+          "x": "=-r",
+          "y": "=-r",
+          "width": "=2*r",
+          "height": "=2*r",
+          "fill": "${clear}",
+          "stroke": "${accent}",
+          "stroke_width": "=3-progress",
+          "opacity": "=1-progress"
+        }
+      ]
+    },
+    "caption": {
+      "props": {
+        "size": 24,
+        "pad": 14,
+        "font": "Arial"
+      },
+      "nodes": [
+        {
+          "kind": "group",
+          "layout": "row",
+          "align": "center",
+          "justify": "center",
+          "padding": "${pad}",
+          "children": [
+            {
+              "kind": "rectangle",
+              "x": "=label.left-${pad}",
+              "y": "=label.top-${pad}*.5",
+              "width": "=label.width+2*${pad}",
+              "height": "=label.height+${pad}",
+              "radius": 16384,
+              "fill": "${surface}"
+            },
+            {
+              "kind": "text",
+              "id": "label",
+              "text": "${copy}",
+              "font": "${font}",
+              "font_size": "${size}",
+              "fill": "${ink}",
+              "text_align": "center"
+            }
+          ]
+        }
+      ]
+    },
+    "typing": {
+      "props": {
+        "size": 24,
+        "font": "Arial",
+        "interval": 0.07
+      },
+      "nodes": [
+        {
+          "kind": "group",
+          "layout": "row",
+          "align": "center",
+          "children": [
+            {
+              "kind": "text",
+              "text": "${copy}",
+              "font": "${font}",
+              "font_size": "${size}",
+              "fill": "${ink}",
+              "split": "letters",
+              "stagger": "${interval}"
+            },
+            {
+              "kind": "rectangle",
+              "width": 2,
+              "height": "${size}",
+              "x": 2,
+              "fill": "${accent}",
+              "opacity": "=1-floor((time*2.4)%2)"
+            }
+          ]
+        }
+      ]
+    },
+    "highlight": {
+      "props": {
+        "radius": 9,
+        "weight": 3
+      },
+      "nodes": [
+        {
+          "kind": "rectangle",
+          "fill": "${clear}",
+          "stroke": "${accent}",
+          "stroke_width": "${weight}",
+          "radius": "${radius}"
+        }
+      ]
+    },
+    "loading": {
+      "props": {
+        "radius": 16
+      },
+      "nodes": [
+        {
+          "kind": "rectangle",
+          "fill": "${surface}"
+        },
+        {
+          "kind": "group",
+          "layout": "row",
+          "align": "center",
+          "justify": "center",
+          "children": [
+            {
+              "kind": "group",
+              "width": "=2*${radius}",
+              "height": "=2*${radius}",
+              "rotation": "=420*time",
+              "children": [
+                {
+                  "kind": "curve",
+                  "fill": "${clear}",
+                  "stroke": "${accent}",
+                  "stroke_width": 3,
+                  "stroke_cap": "round",
+                  "curve": {
+                    "samples": 32,
+                    "smooth": true,
+                    "x": "=${radius}*(1+cos(4.8*u))",
+                    "y": "=${radius}*(1+sin(4.8*u))"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "focus": {
+      "props": {
+        "pad": 36,
+        "amount": "=smoothstep(0,.3,progress)"
+      },
+      "nodes": [
+        {
+          "kind": "group",
+          "clip": true,
+          "vars": {
+            "p": "${amount}",
+            "z": "=fitZoom(viewportWidth,viewportHeight,${w},${h},${pad})"
+          },
+          "camera": {
+            "x": "=lerp(viewportWidth/2,${left}+${w}/2,p)",
+            "y": "=lerp(viewportHeight/2,${top}+${h}/2,p)",
+            "zoom": "=lerp(1,z,p)"
+          },
+          "children": "${content}"
+        }
+      ]
+    },
+    "tap": {
+      "props": {
+        "fromX": 0,
+        "fromY": 0,
+        "at": 0.8,
+        "life": 0.36
+      },
+      "nodes": [
+        {
+          "use": "click",
+          "id": "ripple",
+          "x": "${toX}",
+          "y": "${toY}",
+          "start": "${at}",
+          "duration": "${life}"
+        },
+        {
+          "use": "cursor",
+          "id": "pointer",
+          "vars": {
+            "p": "=smoothstep(0,${at},time)"
+          },
+          "x": "=lerp(${fromX},${toX},p)",
+          "y": "=lerp(${fromY},${toY},p)",
+          "props": {
+            "press": "=1-smoothstep(0,.14,abs(time-${at}))"
+          }
+        }
+      ]
+    }
+  },
+  "templates": {
+    "step": {
+      "duration": 3,
+      "nodes": [
+        {
+          "use": "focus",
+          "props": {
+            "left": "${left}",
+            "top": "${top}",
+            "w": "${w}",
+            "h": "${h}",
+            "content": "${screen}"
+          }
+        },
+        {
+          "use": "caption",
+          "y": "=height-82",
+          "height": 72,
+          "props": {
+            "copy": "${caption}"
+          }
+        }
+      ]
+    }
+  }
+}

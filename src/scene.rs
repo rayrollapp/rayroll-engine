@@ -32,6 +32,8 @@ pub struct Scene {
     pub fps: u32,
     #[schemars(extend("exclusiveMinimum" = 0))]
     pub duration: f64,
+    #[serde(default = "normal_speed")]
+    pub speed: f64,
     #[serde(default = "default_focal_distance")]
     #[schemars(extend("exclusiveMinimum" = 0))]
     /// Perspective distance in pixels, shared by all layers.
@@ -53,6 +55,9 @@ pub struct Scene {
     pub(crate) plan: Option<crate::director::Plan>,
 }
 
+pub(crate) fn normal_speed() -> f64 {
+    1.
+}
 pub(crate) fn default_width() -> u32 {
     1920
 }
@@ -74,7 +79,7 @@ fn white() -> ColorTrack {
 pub(crate) fn center() -> f32 {
     0.5
 }
-fn one() -> Value {
+pub(crate) fn one() -> Value {
     Value::Constant(1.0)
 }
 fn font_family() -> String {
@@ -123,6 +128,9 @@ pub struct Node {
     /// Seconds from the parent start. The end is exclusive.
     pub start: f64,
     pub duration: Option<f64>,
+    /// Director sets this on top-level shot groups. Duration stays in authored seconds.
+    #[serde(default = "normal_speed")]
+    pub speed: f64,
     #[serde(default)]
     /// Position, size and rotation can read sibling bounds, e.g. =ship.centerX or =ship.top-30.
     /// For sibling paths or curves use pathLength(id), pointX(id,t), pointY(id,t),
@@ -200,6 +208,8 @@ pub struct Node {
     pub font_size: Value,
     #[serde(default)]
     pub bold: bool,
+    #[serde(default)]
+    pub text_align: Align,
     /// Local asset path relative to the scene file.
     pub src: Option<String>,
     #[serde(default)]
@@ -449,6 +459,8 @@ pub(crate) struct Sample {
     pub guide: crate::curve::Basis,
     pub side: f64,
     pub seconds: f64,
+    pub speed: f64,
+    pub viewport: (f32, f32),
     tolerance: f64,
     pub duration: f64,
     pub canvas: (u32, u32),
@@ -466,6 +478,8 @@ impl Sample {
             guide: crate::curve::Basis { origin: unset, tangent: unset, length: f64::NAN },
             side: 0.,
             seconds,
+            speed: 1.,
+            viewport: (f32::NAN, f32::NAN),
             duration: 1.,
             canvas: (1, 1),
             instance: [0, 1],
@@ -481,6 +495,12 @@ impl Sample {
 
     pub fn reached(self, boundary: f64) -> bool {
         self.seconds >= boundary || boundary - self.seconds <= self.tolerance
+    }
+
+    pub fn playback_frame(mut self, fps: u32) -> u32 {
+        self.seconds /= self.speed;
+        self.tolerance /= self.speed;
+        self.frame(fps)
     }
 
     pub fn frame(self, fps: u32) -> u32 {
@@ -660,20 +680,25 @@ impl Value {
 }
 
 impl Scene {
+    pub fn playback_duration(&self) -> f64 {
+        self.duration / self.speed
+    }
     pub(crate) fn clock(&self, seconds: f64) -> Sample {
         Sample {
             duration: self.duration,
             canvas: (self.width, self.height),
-            ..Sample::new(seconds)
+            speed: self.speed,
+            ..Sample::new(seconds * self.speed)
         }
     }
     // The renderer's clock on every frame that draws the last node of a chain.
     fn samples<'a>(&'a self, chain: &'a [&'a Node]) -> impl Iterator<Item = (u32, Sample)> + 'a {
         let fps = f64::from(self.fps);
-        let (mut start, mut end) = (0., self.duration);
+        let (mut start, mut end, mut rate) = (0., self.playback_duration(), self.speed);
         for node in chain {
-            start += node.start;
-            end = node.duration.map_or(end, |d| end.min(start + d));
+            start += node.start / rate;
+            rate *= node.speed;
+            end = node.duration.map_or(end, |d| end.min(start + d / rate));
         }
         let first = ((start * fps) as u32).saturating_sub(1);
         let last = ((end * fps).ceil() as u32).saturating_add(1);
@@ -689,11 +714,14 @@ impl Scene {
 
     /// Output covers [from, to) in seconds. The scene clock stays absolute.
     pub fn select(&mut self, from: f64, to: f64) -> Result<()> {
-        ensure!(0. <= from && from < to && to <= self.duration, "invalid render interval");
+        ensure!(
+            0. <= from && from < to && to <= self.playback_duration(),
+            "invalid render interval"
+        );
         let boundary = |t: f64| {
             let x = t * f64::from(self.fps);
             let floor = x.floor() as u32;
-            if self.clock(f64::from(floor) / f64::from(self.fps)).reached(t) {
+            if Sample::new(f64::from(floor) / f64::from(self.fps)).reached(t) {
                 floor
             } else {
                 floor.saturating_add(1)
@@ -728,7 +756,7 @@ impl Scene {
     }
 
     pub fn frames(&self) -> u32 {
-        let frames = self.duration * f64::from(self.fps);
+        let frames = self.playback_duration() * f64::from(self.fps);
         // Round only floating-point noise at a frame boundary.
         let nearest = frames.round();
         if nearest > 0. && (frames - nearest).abs() <= 4. * f64::EPSILON * frames {
@@ -769,11 +797,16 @@ impl Scene {
         );
         ensure!(self.width * self.height <= MAX_PIXELS, "canvas area exceeds {MAX_PIXELS} pixels");
         ensure!((1..=MAX_FPS).contains(&self.fps), "fps must be between 1 and {MAX_FPS}");
+        positive(self.speed, "speed")?;
         ensure!(
-            self.duration > 0.0 && self.duration * f64::from(self.fps) <= f64::from(u32::MAX),
+            self.playback_duration() > 0.0
+                && self.playback_duration() * f64::from(self.fps) <= f64::from(u32::MAX),
             "duration must be positive and fit within the frame limit"
         );
         positive(self.focal_distance, "focal_distance")?;
+        if let Some(c) = &self.camera {
+            c.validate(self.duration)?;
+        }
         self.background.validate(self.clock(0.)).context("background")?;
         if frames && self.background.timed() {
             for (frame, t) in self.samples(&[]) {
@@ -781,7 +814,7 @@ impl Scene {
             }
         }
         for (i, audio) in self.audio.iter().enumerate() {
-            validate_audio(audio, base, self.duration).with_context(|| format!("audio[{i}]"))?;
+            validate_audio(audio, base, self).with_context(|| format!("audio[{i}]"))?;
         }
         if self.plan.is_some() {
             for i in self.shots() {
@@ -814,13 +847,23 @@ impl Scene {
 #[serde(deny_unknown_fields)]
 pub struct Camera {
     /// Center this direct child's transformed bounds in the viewport.
-    pub follow: String,
-    #[serde(default = "unit_zoom")]
-    #[schemars(extend("exclusiveMinimum"=0))]
-    pub zoom: f32,
+    pub follow: Option<String>,
+    pub x: Option<Value>,
+    pub y: Option<Value>,
+    #[serde(default = "one")]
+    pub zoom: Value,
 }
-fn unit_zoom() -> f32 {
-    1.
+impl Camera {
+    fn validate(&self, duration: f64) -> Result<()> {
+        if let Some(id) = &self.follow {
+            not_blank(id, "camera.follow")?;
+            ensure!(self.x.is_none() && self.y.is_none(), "choose camera.follow or x/y");
+        }
+        for v in self.x.iter().chain(&self.y) {
+            v.validate(duration, "camera center", &SIGNED)?;
+        }
+        self.zoom.validate(duration, "camera zoom", &(f32::MIN_POSITIVE..=MAX_COORDINATE))
+    }
 }
 
 // Indices always refer to authored siblings, even during pruned geometry checks.
@@ -838,10 +881,7 @@ pub(crate) fn check_links(
     parent: Option<(&[&Node], f64)>,
 ) -> Result<(Vec<usize>, Vec<Links>)> {
     let mut links = vec![Links::default(); nodes.len()];
-    if let Some(c) = camera {
-        ensure!(c.zoom > 0. && c.zoom <= MAX_COORDINATE, "invalid camera zoom");
-        not_blank(&c.follow, "camera.follow")?;
-    }
+
     if camera.is_none()
         && !nodes.iter().any(|n| n.references().next().is_some() || n.guide().is_some())
     {
@@ -867,8 +907,8 @@ pub(crate) fn check_links(
         );
         Ok(i)
     };
-    if let Some(c) = camera {
-        lookup(&c.follow, false)?;
+    if let Some(id) = camera.and_then(|c| c.follow.as_deref()) {
+        lookup(id, false)?;
     }
     let mut deps = vec![vec![]; nodes.len()];
     let mut stationary = Vec::new();
@@ -1139,9 +1179,11 @@ impl Node {
         if !parent.reached(self.start) || parent.reached(parent.duration) {
             return None;
         }
-        let duration = self.duration.unwrap_or(parent.duration - self.start);
+        let duration = self.duration.unwrap_or((parent.duration - self.start) * self.speed);
         let local = Sample {
-            seconds: (parent.seconds - self.start).max(0.),
+            seconds: (parent.seconds - self.start).max(0.) * self.speed,
+            tolerance: parent.tolerance * self.speed,
+            speed: parent.speed * self.speed,
             duration,
             instance: self.instance.unwrap_or(parent.instance),
             ..parent
@@ -1322,9 +1364,21 @@ impl Node {
             self.start >= 0.0 && self.start < parent_duration,
             "start must be within parent duration"
         );
-        let duration = self.duration.unwrap_or(parent_duration - self.start);
+        positive(self.speed * scene.speed, "shot speed")?;
         ensure!(
-            duration > 0.0 && self.start + duration <= parent_duration + TIME_EPSILON,
+            self.speed == 1.
+                || (pass.chain.is_empty()
+                    && self.kind == Kind::Group
+                    && self.duration.is_some()
+                    && self.body.is_none()),
+            "speed requires a timed top-level group"
+        );
+        let duration = self.duration.unwrap_or(parent_duration - self.start);
+        if let Some(c) = &self.camera {
+            c.validate(duration)?;
+        }
+        ensure!(
+            duration > 0.0 && self.start + duration / self.speed <= parent_duration + TIME_EPSILON,
             "duration must be positive and fit within parent"
         );
         let mut clock = self.contact(Sample {

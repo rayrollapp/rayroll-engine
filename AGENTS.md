@@ -1,8 +1,8 @@
 # rayroll-engine
 
-rayroll-engine renders local JSON scenes with Rust, Skia, Taffy and FFmpeg. Run commands from this directory with stable Rust and Cargo. FFmpeg needs libx264 and AAC. Set `VELORA_FFMPEG` to the executable if it is outside PATH. Keep machine-specific paths in the ignored `.cargo/config.toml`.
+rayroll-engine renders local JSON scenes with Rust, Skia, Taffy and FFmpeg. Run commands from this directory with stable Rust and Cargo. FFmpeg needs libx264 and AAC. Set `RAYROLL_FFMPEG` to the executable if it is outside PATH. Keep machine-specific paths in the ignored `.cargo/config.toml`.
 
-On macOS, rayroll-engine uses Metal by default and shares MP4 frames with VideoToolbox. Read the CLI result’s `backend` field to see the active path. Set `VELORA_BACKEND=metal` to require hardware or `VELORA_BACKEND=cpu` for software. The default `auto` allows CPU fallback. The Apple bridge in `src/apple.m` needs the macOS SDK. Run the integration suite with both backend settings when changing `src/metal.rs` or the bridge.
+On macOS, rayroll-engine uses Metal by default and shares MP4 frames with VideoToolbox. Read the CLI result’s `backend` field to see the active path. Set `RAYROLL_BACKEND=metal` to require hardware or `RAYROLL_BACKEND=cpu` for software. The default `auto` allows CPU fallback. The Apple bridge in `src/apple.m` needs the macOS SDK. Run the integration suite with both backend settings when changing `src/metal.rs` or the bridge.
 
 ## Design principles
 

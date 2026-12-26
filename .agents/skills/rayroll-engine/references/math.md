@@ -5,7 +5,7 @@ This page lists what is available. [Build from maths](../guides/build-from-maths
 
 ## Expression functions
 
-Use a string beginning with `=` in an animated field. Names are case sensitive. `time` and `duration` are local seconds, `progress` is their ratio, `width` and `height` are canvas pixels, and `index` and `count` refer to the nearest repeat. Without a repeat they are 0 and 1. `TAU` is 2 × `PI`. Positive y points down. Under a node with `ballistic.floor`, `bounceTime` is seconds since the latest floor contact and negative before the first. Children share it. Elsewhere it is invalid.
+Use a string beginning with `=` in an animated field. Names are case sensitive. `time` and `duration` are local seconds, `progress` is their ratio, `width` and `height` are canvas pixels, `viewportWidth` and `viewportHeight` are local dimensions available in camera expressions only, and `index` and `count` refer to the nearest repeat. Without a repeat they are 0 and 1. `TAU` is 2 × `PI`. Positive y points down. Under a node with `ballistic.floor`, `bounceTime` is seconds since the latest floor contact and negative before the first. Children share it. Elsewhere it is invalid.
 
 | Call | Meaning and use |
 |---|---|

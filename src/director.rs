@@ -48,6 +48,8 @@ pub struct Project {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub fps: Option<u32>,
+    #[serde(default = "crate::scene::normal_speed")]
+    pub speed: f64,
     pub focal_distance: Option<f32>,
     pub background: Option<Value>,
     /// Inline catalogs or a JSON file relative to this project.
@@ -84,8 +86,9 @@ pub struct Entry {
     pub params: Params,
     /// Overrides a template's duration, in seconds.
     pub duration: Option<Value>,
+    pub speed: Option<Value>,
     pub background: Option<Value>,
-    /// Center the shot on a named node, leaving the shot background fixed.
+    /// Aim in shot coordinates or follow a direct child, keeping the background fixed.
     pub camera: Option<Value>,
     pub transition: Option<Value>,
     pub stagger: Option<Value>,
@@ -98,6 +101,8 @@ pub struct Entry {
 #[serde(deny_unknown_fields)]
 struct Shot {
     duration: f64,
+    #[serde(default = "crate::scene::normal_speed")]
+    speed: f64,
     background: Option<Value>,
     camera: Option<Value>,
     transition: Option<Value>,
@@ -143,14 +148,14 @@ impl Compiled {
 
     pub fn at(&self, t: f64) -> Result<Value> {
         let s = &self.scene;
-        ensure!((0.0..s.duration).contains(&t), "time outside scene");
+        ensure!((0.0..s.playback_duration()).contains(&t), "time outside scene");
         ensure!(!self.timeline.is_empty(), "--at requires a sequence");
         let rows = &self.timeline[s.active(s.clock(t))];
         Ok(json!({"time":t,"timeline":rows}))
     }
     pub fn inspect(&self) -> Value {
         let s = &self.scene;
-        json!({"width":s.width,"height":s.height,"fps":s.fps,"duration":s.duration,
+        json!({"width":s.width,"height":s.height,"fps":s.fps,"duration":s.playback_duration(),
             "frames":s.frames(),"audio_tracks":s.audio.len(),"timeline":self.timeline,"assets":self.scene.plan.as_ref().map_or(&self.assets, |p| &p.lib.assets)})
     }
 }
@@ -523,6 +528,7 @@ fn audio(
     base: &Path,
     offset: f64,
     duration: f64,
+    speed: f64,
 ) -> Result<()> {
     for track in tracks {
         let obj = track.as_object_mut().context("expected an audio object")?;
@@ -534,7 +540,11 @@ fn audio(
             duration - start,
             "audio duration",
         )?;
-        obj.insert("start".into(), json!(offset + start));
+        ensure!(!obj.contains_key("speed"), "set speed on the shot or project");
+        if speed != 1. {
+            obj.insert("speed".into(), json!(speed));
+        }
+        obj.insert("start".into(), json!(offset + start / speed));
         obj.insert("duration".into(), json!(span.min(duration - start)));
     }
     Ok(())
@@ -548,6 +558,7 @@ impl Entry {
         };
         for (name, value) in [
             ("duration", self.duration),
+            ("speed", self.speed),
             ("background", self.background),
             ("stagger", self.stagger),
             ("camera", self.camera),
@@ -565,6 +576,8 @@ impl Entry {
         substitute(&mut raw, &scope)?;
         let shot: Shot = serde_json::from_value(raw)?;
         positive(shot.duration, "shot duration")?;
+        positive(shot.speed, "shot speed")?;
+        positive(shot.duration / shot.speed, "shot playback duration")?;
         Ok(shot)
     }
 }
@@ -627,11 +640,14 @@ impl Plan {
     }
 }
 impl Expansion<'_> {
-    fn children(mut self, i: usize, shot: Shot, canvas: (u32, u32)) -> Result<Value> {
+    fn children(mut self, i: usize, mut shot: Shot, canvas: (u32, u32)) -> Result<Value> {
         let mut nodes = shot.nodes;
         self.expand(&mut nodes, "nodes", &format!("{i}."), [0, 1])
             .with_context(|| format!("sequence[{i}].{}", self.path.join(".")))?;
         motion::stagger(&mut nodes, shot.stagger)?;
+        if let Some(camera) = &mut shot.camera {
+            self.lib.scene_field("camera", camera)?;
+        }
         // Keep a shot's background outside the siblings being reordered or tracked.
         if shot.camera.is_some()
             || shot.background.is_some() && nodes.iter().any(|n| n.get("order").is_some())
@@ -639,7 +655,7 @@ impl Expansion<'_> {
             nodes = vec![json!({"kind":"group","camera":shot.camera,"children":nodes})];
         }
         if let Some(mut color) = shot.background {
-            self.lib.background(&mut color)?;
+            self.lib.scene_field("background", &mut color)?;
             nodes.insert(0, json!({"kind":"rectangle","fill":color}));
         }
         let mut result = Value::Array(nodes);
@@ -676,12 +692,16 @@ impl Project {
             preset.validate().with_context(|| format!("motion {name}"))?;
         }
         lib.tokens.extend(self.params);
+        positive(self.speed, "speed")?;
         let mut root = json!({"width":self.width,"height":self.height,"fps":self.fps,
             "focal_distance":self.focal_distance,"background":self.background});
+        if self.speed != 1. {
+            root["speed"] = json!(self.speed);
+        }
         root.as_object_mut().unwrap().retain(|_, v| !v.is_null());
         substitute(&mut root, &lib.tokens)?;
         if let Some(v) = root.get_mut("background") {
-            lib.background(v)?;
+            lib.scene_field("background", v)?;
         }
         let canvas = canvas(&root);
         let mut files = BTreeMap::new();
@@ -728,14 +748,19 @@ impl Project {
                 let name = entry.template.clone();
                 let mut shot = entry.expand(&lib).with_context(|| format!("sequence[{i}]"))?;
                 let mut group = json!({"kind":"group","duration":shot.duration});
+                let span = shot.duration / shot.speed;
+                if shot.speed != 1. {
+                    group["speed"] = json!(shot.speed);
+                }
                 let mut overlap = 0.;
                 if let Some(spec) = shot.transition.take() {
                     let tr = transition(spec, &lib)?;
                     ensure!(i > 0, "first shot cannot overlap a previous shot");
-                    tr.validate(Some(f64::min(previous, shot.duration))).with_context(|| {
-                        format!("sequence[{i}] transition exceeds available overlap")
-                    })?;
-                    overlap = tr.duration;
+                    tr.validate(Some(f64::min(previous * shot.speed, shot.duration)))
+                        .with_context(|| {
+                            format!("sequence[{i}] transition exceeds available overlap")
+                        })?;
+                    overlap = tr.duration / shot.speed;
                     group["enter"] = serde_json::to_value(tr)?;
                 }
                 // Carry fractional error across cuts without quantizing individual shots.
@@ -747,9 +772,9 @@ impl Project {
                     next
                 };
                 let start = advance(-overlap).max(0.);
-                previous = shot.duration - overlap;
-                advance(shot.duration);
-                audio(&mut shot.audio, &lib, base, start, shot.duration)
+                previous = span - overlap;
+                advance(span);
+                audio(&mut shot.audio, &lib, base, start, shot.duration, shot.speed)
                     .with_context(|| format!("sequence[{i}].audio"))?;
                 tracks.append(&mut shot.audio);
                 if !defer {
@@ -759,8 +784,8 @@ impl Project {
                 group["start"] = json!(start);
 
                 groups.push(group);
-                let mut row =
-                    json!({"index":i,"template":name,"start":start,"end":end,"overlap":overlap});
+                let mut row = json!({"index":i,"template":name,"start":start/self.speed,
+                    "end":end/self.speed,"overlap":overlap/self.speed});
                 if let Some(file) = &source {
                     row["source"] = json!(file);
                     row["local_index"] = json!(local);
@@ -771,7 +796,7 @@ impl Project {
         for track in &mut tracks[..global_tracks] {
             substitute(track, &lib.tokens)?;
         }
-        audio(&mut tracks[..global_tracks], &lib, base, 0., end)?;
+        audio(&mut tracks[..global_tracks], &lib, base, 0., end, 1.)?;
         root["compiled"] = json!(true);
         root["duration"] = json!(end);
         root["nodes"] = Value::Array(groups);
@@ -831,8 +856,10 @@ pub fn compile(mut document: Value, base: &Path) -> Result<Compiled> {
                 }
             }
         }
-        if let Some(v) = document.get_mut("background") {
-            lib.background(v)?;
+        for name in ["background", "camera"] {
+            if let Some(v) = document.get_mut(name) {
+                lib.scene_field(name, v)?;
+            }
         }
         if impacts {
             let mut t = Sample::new(0.);

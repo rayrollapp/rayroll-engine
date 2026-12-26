@@ -9,13 +9,23 @@ Keep the events and order the user gave. Find the moment the piece exists for an
 
 ## Native camera
 
-`"camera":{"follow":"subject","zoom":1.2}` centers a unique direct child's transformed bounds. Zoom is a positive constant. It works on a scene, shot or group. Shot backgrounds remain fixed. A camera inside a group leaves sibling captions outside its transforms. The target must be active with positive size and scale. If it disappears, tracking drops out. A repeated ID is ambiguous.
+`"camera":{"follow":"subject","zoom":1.2}` centers a unique direct child's transformed bounds. Zoom accepts a positive number, keyframes, a formula or a spring that stays positive. It works on a scene, shot or group. Shot backgrounds remain fixed. A camera inside a group leaves sibling captions outside its transforms. The target must be active with positive size and scale. If it disappears, tracking drops out. A repeated ID is ambiguous.
 
 For an aim point `(cx,cy)` and zoom `z`, a world point `x` appears at `viewportWidth/2 + z*(x-cx)`. For look-ahead, early holds and handoffs follow an invisible aim instead of the subject: a transparent 2×2 rectangle with its own ID, `opacity: 0`, `x = subject.centerX + lead - 1` and `y = subject.centerY - 1`. To keep a contact steady, aim at the midpoint of both parts or at a fixed landmark.
 
 ## Keyframed moves
 
-For zoom and pan together, use a free-layout world group with anchors at zero. Choose a shared phase `p=smoothstep(start,end,time)` and scale `s=lerp(1,1.3,p)` in `vars`. Set `scale` to `=s`, `x` to `=width/2-s*cx` and `y` to `=height/2-s*cy` for a full-frame group. Use the actual viewport size for a smaller frame. Keep captions outside. Cover the exposed edges at the widest framing. Do not also follow a subject while translating its world.
+Set the camera center in local pixels. Inside camera formulas, `viewportWidth` and `viewportHeight` give the current frame of the camera in pixels, including when its group resizes. Use these for fitting a region inside a smaller group. Each omitted axis defaults to the viewport midpoint. Choose either an explicit aim or `follow`. The camera shares its owner’s clock. For a 640×360 shot, this move pushes from the full view to a point on the right and holds from 1.2 seconds onward.
+
+```json
+{"camera":{
+  "x":[{"time":0,"value":320,"easing":"ease_in_out"},{"time":1.2,"value":440}],
+  "y":180,
+  "zoom":[{"time":0,"value":1,"easing":"ease_in_out"},{"time":1.2,"value":1.8}]
+}}
+```
+
+Keep screen-space captions outside the camera group. Cover the exposed edges at the widest framing.
 
 When the viewpoint itself moves, divide by depth so nearer layers shift, grow and spread more. An orbit also reveals hidden faces, so construct the solid with [projected surfaces](build-from-maths.md#surfaces-solids-and-viewpoint). A tilted picture remains a plane.
 

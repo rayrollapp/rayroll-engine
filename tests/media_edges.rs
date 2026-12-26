@@ -1,7 +1,7 @@
 use serde_json::json;
 pub mod common;
+use rayroll::{Renderer, Scene};
 use std::fs;
-use velora::{Renderer, Scene};
 
 #[cfg(unix)]
 #[test]

@@ -24,14 +24,14 @@ pub(crate) enum Backend {
 
 impl Backend {
     pub fn preference() -> Result<Self> {
-        match std::env::var("VELORA_BACKEND").as_deref() {
+        match std::env::var("RAYROLL_BACKEND").as_deref() {
             Ok("auto") | Err(std::env::VarError::NotPresent) => Ok(Self::Auto),
             Ok("cpu") => Ok(Self::Cpu),
             #[cfg(target_os = "macos")]
             Ok("metal") => Ok(Self::Metal),
             #[cfg(not(target_os = "macos"))]
             Ok("metal") => anyhow::bail!("Metal requires macOS"),
-            _ => anyhow::bail!("VELORA_BACKEND requires auto, cpu or metal"),
+            _ => anyhow::bail!("RAYROLL_BACKEND requires auto, cpu or metal"),
         }
     }
 

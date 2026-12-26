@@ -1,0 +1,12 @@
+{
+  "props":{"smile":0,"blink":1.65,"look":0},
+  "nodes":[
+    {"kind":"ellipse","width":88,"height":94,"fill":"${skin}"},
+    {"kind":"ellipse","repeat":2,"width":7,"fill":"${ink}",
+     "vars":{"h":"=1+10*smoothstep(0,.095,abs(time-${blink}))"},
+     "height":"=h","y":"=41-h/2","x":"=24+33*index+${look}"},
+    {"kind":"path","path":"M32 65 Q44 66 56 65","fill":"${clear}","stroke":"${ink}",
+     "stroke_width":3,"stroke_cap":"round",
+     "morph":{"to":"M32 62 Q44 79 56 62","progress":"${smile}"}}
+  ]
+}

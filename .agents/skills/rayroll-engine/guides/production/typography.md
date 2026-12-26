@@ -18,4 +18,6 @@ In `text`, `{=expr}` shows a number rounded to an integer and `{=expr:N}` keeps 
 }
 ```
 
+For a fixed-width paragraph use `"text_align":"center"` or `"end"`. To center a measured label in both axes, omit its dimensions and put it in a row with `align` and `justify` set to `center`. Put the background rectangle first with `x:"=label.left-12"`, `y:"=label.top-6"`, `width:"=label.width+24"` and `height:"=label.height+12"`. Sibling references take the rectangle out of flex layout. Give the text the ID `label` and leave padding for the background.
+
 Keep captions outside the camera group for stable screen placement. Reserve room for the longest line and use the delivery font. A centered row can shift as staggered children enter layout. If earlier words must stay fixed, keep the row present from the start and delay opacity with `smoothstep(index*.06,index*.06+.2,time)`. End on a reading hold. Follow narration boundaries for subtitles.

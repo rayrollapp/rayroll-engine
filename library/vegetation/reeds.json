@@ -1,0 +1,11 @@
+{
+  "props":{"span":180,"tall":82,"lean":12,"wind":16,"seed":9,"n":24,"rate":1.4},
+  "nodes":[
+    {"kind":"curve","repeat":"${n}","fill":"${ink}",
+     "vars":{"k":"=index+${seed}","root":"=${span}*(index+random(k))/count",
+       "h":"=${tall}*random(k+100,.44,1)","a":"=time*${rate}-root*.02",
+       "bend":"=${lean}+random(k+200,-14,14)+${wind}*(.68*sin(a)+.32*noise2(k*.33,a))"},
+     "curve":{"mode":"ribbon","samples":8,"smooth":true,"x":"=root+bend*u*u",
+       "y":"=-h*u+u*u*abs(bend)*.11","width":"=h*.065*(1-u)+.18"}}
+  ]
+}

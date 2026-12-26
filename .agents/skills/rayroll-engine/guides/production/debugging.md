@@ -1,6 +1,8 @@
 # What errors mean
 Use for errors, failed checks, missing artwork, invisible shapes, wrong positions or an invalid frame.
 
+For layout questions run `cargo run --release --quiet --locked -- inspect scene.json --at 1.2 --diagnostics --visible title --hidden spinner`. Omit or repeat the ID flags as needed. This samples the frame at that playback time and reports warnings for boxes outside the viewport, overflowing text, inactive camera targets and unmet expectations. A local ID matches any active copy. Visibility estimates use transformed bounds, opacity and rectangular clipping. Masks, transparent fills, effects and occlusion can change the final pixels. Warnings leave the exit status successful.
+
 An error names the node, field and frame. Fix the formula there in the authored file.
 
 | Symptom | Cause |

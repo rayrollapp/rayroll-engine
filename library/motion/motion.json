@@ -159,11 +159,6 @@
     "cscale": 0.01,
     "grow": 0,
     "blend": "normal",
-    "hue": 200,
-    "hue2": 200,
-    "sat": 70,
-    "light": 65,
-    "light2": 65,
     "alpha": 1,
     "fadein": 0.05,
     "fadeout": 0.75
@@ -243,8 +238,6 @@
     "e": 0.5,
     "mu": 0.6,
     "k": 0.4,
-    "fill": "#E26C58",
-    "mark": "#FFFFFF",
     "roll": 0
    },
    "nodes": [
@@ -346,11 +339,7 @@
     "look": 50,
     "keep": 10,
     "steer": 6,
-    "size": 14,
-    "hue": 40,
-    "huevar": 40,
-    "sat": 70,
-    "light": 60
+    "size": 14
    },
    "nodes": [
     "${collider}",
@@ -418,11 +407,7 @@
     "bob": 0,
     "lean": 4,
     "swing": 0.12,
-    "bend": 0.15,
-    "limb": "#E8E2D6",
-    "far": "#9C968C",
-    "body": "#E8E2D6",
-    "head": "#E8E2D6"
+    "bend": 0.15
    },
    "nodes": [
     "${ground}",
@@ -465,7 +450,7 @@
     },
     {
      "kind": "curve",
-     "fill": "#00000000",
+     "fill": "${clear}",
      "stroke": "${far}",
      "stroke_width": "=.06*${size}",
      "stroke_join": "round",
@@ -489,7 +474,7 @@
     },
     {
      "kind": "curve",
-     "fill": "#00000000",
+     "fill": "${clear}",
      "stroke": "${far}",
      "stroke_width": "=.075*${size}",
      "stroke_join": "round",
@@ -513,7 +498,7 @@
     },
     {
      "kind": "curve",
-     "fill": "#00000000",
+     "fill": "${clear}",
      "stroke": "${body}",
      "stroke_width": "=.12*${size}",
      "stroke_cap": "round",
@@ -536,7 +521,7 @@
     },
     {
      "kind": "curve",
-     "fill": "#00000000",
+     "fill": "${clear}",
      "stroke": "${limb}",
      "stroke_width": "=.075*${size}",
      "stroke_join": "round",
@@ -560,7 +545,7 @@
     },
     {
      "kind": "curve",
-     "fill": "#00000000",
+     "fill": "${clear}",
      "stroke": "${limb}",
      "stroke_width": "=.06*${size}",
      "stroke_join": "round",

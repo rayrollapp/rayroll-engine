@@ -472,6 +472,8 @@ impl<'a> Parser<'a> {
                 "bounceTime" => |t| t.bounce.map_or(f64::NAN, |c| c.since(t.seconds)),
                 "width" => |t| t.canvas.0 as f64,
                 "height" => |t| t.canvas.1 as f64,
+                "viewportWidth" => |t| t.viewport.0.into(),
+                "viewportHeight" => |t| t.viewport.1.into(),
                 "index" => |t| t.instance[0] as f64,
                 "count" => |t| t.instance[1] as f64,
                 "dt" => |_| 1. / 120.,
@@ -767,11 +769,9 @@ impl Library {
         }
         Ok(if hsl.is_some() { format!("=hsl({result})") } else { format!("={result}") })
     }
-    pub(crate) fn background(&self, v: &mut Value) -> Result<()> {
-        fields(v, &SCHEMA["properties"]["background"], &|s, _| {
-            self.compile_field(s, &Scope::new(), false)
-        })
-        .context("background")
+    pub(crate) fn scene_field(&self, name: &'static str, v: &mut Value) -> Result<()> {
+        fields(v, &SCHEMA["properties"][name], &|s, _| self.compile_field(s, &Scope::new(), false))
+            .context(name)
     }
     fn compile_field(&self, s: &mut String, scope: &Scope, curve: bool) -> Result<()> {
         if !s.starts_with('=') {

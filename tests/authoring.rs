@@ -1,7 +1,7 @@
 pub mod common;
+use rayroll::{Renderer, Scene, director::compile};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
-use velora::{Renderer, Scene, director::compile};
 
 fn scene(nodes: Value) -> Scene {
     compile(json!({"width":64,"height":64,"duration":1,"fps":10,"nodes":nodes}), Path::new("."))
@@ -85,7 +85,7 @@ fn blends_and_animated_gradient() {
 #[test]
 fn spring_regimes_and_arithmetic_are_seekable() {
     for damping in [0., 8., 20., 30.] {
-        let track: velora::scene::Value = serde_json::from_value(json!({
+        let track: rayroll::scene::Value = serde_json::from_value(json!({
             "from":2,"to":12,"spring":{"mass":1,"stiffness":100,"damping":damping,"velocity":3}
         }))
         .unwrap();
@@ -98,7 +98,7 @@ fn spring_regimes_and_arithmetic_are_seekable() {
             assert!((track.at(6.) - 12.).abs() < 0.001);
         }
     }
-    let track: velora::scene::Value =
+    let track: rayroll::scene::Value =
         serde_json::from_value(json!("=2+3*4%7-sin(TAU*time)+abs(-2)")).unwrap();
     assert_eq!(track.at(0.25), 8.);
 }
@@ -126,7 +126,7 @@ fn malformed_or_unbounded_inputs_fail() {
 #[cfg(target_os = "macos")]
 #[test]
 fn metal_drains_short_and_long_queues_in_order() {
-    if std::env::var("VELORA_BACKEND").as_deref() != Ok("metal") {
+    if std::env::var("RAYROLL_BACKEND").as_deref() != Ok("metal") {
         return;
     }
     let tmp = common::scratch("pipeline");
@@ -135,7 +135,7 @@ fn metal_drains_short_and_long_queues_in_order() {
             scene(json!([{"kind":"rectangle","fill":"=hsl((round(time*10)%3)*120,100,50)"}]));
         s.duration = f64::from(count) / 10.;
         let file = tmp.0.join(format!("{count}.mp4"));
-        assert_eq!(velora::render_mp4_backend(&s, &tmp.0, &file).unwrap(), "metal-videotoolbox");
+        assert_eq!(rayroll::render_mp4_backend(&s, &tmp.0, &file).unwrap(), "metal-videotoolbox");
         let raw = common::ffmpeg()
             .args(["-v", "error", "-i"])
             .arg(&file)

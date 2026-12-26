@@ -13,7 +13,7 @@ use skia_safe::{
     textlayout::{FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, TextStyle},
 };
 use std::{
-    cell::OnceCell,
+    cell::{OnceCell, RefCell},
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
@@ -35,6 +35,7 @@ pub(crate) struct Drawing<'a> {
     base: PathBuf,
     manager: FontMgr,
     first: usize,
+    report: Option<RefCell<Report>>,
     checking: bool,
 }
 
@@ -91,6 +92,7 @@ impl<'a> Drawing<'a> {
             base: base.into(),
             layers: Layers::default(),
             first: 0,
+            report: None,
             checking,
         }
     }
@@ -254,6 +256,8 @@ impl<'a> Drawing<'a> {
             fps: s.fps,
             focal: s.focal_distance,
             checking: self.checking,
+            report: self.report.as_ref(),
+            viewport: Rect::from_wh(s.width as f32, s.height as f32),
         };
         frame.draw(
             &mut self.layers,
@@ -261,6 +265,43 @@ impl<'a> Drawing<'a> {
             (s.width as f32, s.height as f32),
             clock,
             s.camera.as_ref(),
+        )
+    }
+}
+
+#[derive(Default)]
+struct Report {
+    warnings: Vec<String>,
+    visible: Vec<String>,
+}
+impl Scene {
+    /// Inspect layout at a playback time without decoding video or rasterizing pixels.
+    pub fn diagnose(
+        &self,
+        base: &Path,
+        at: f64,
+        expected: &[(&str, bool)],
+    ) -> Result<serde_json::Value> {
+        self.validate(base)?;
+        ensure!((0.0..self.playback_duration()).contains(&at), "time outside scene");
+        let index = Sample::new(at).frame(self.fps).min(self.frames() - 1);
+        let mut d = Drawing::empty(self, base, true);
+        d.report = Some(RefCell::default());
+        if self.plan.is_none() {
+            d.layers = d.prepare(self.nodes.clone(), &mut HashMap::new(), false)?;
+        }
+        let mut surface = sk::surfaces::null((self.width as i32, self.height as i32))
+            .context("diagnostic surface")?;
+        d.draw(surface.canvas(), index)?;
+        let Report { mut warnings, visible } = d.report.unwrap().into_inner();
+        for &(id, want) in expected {
+            if visible.iter().any(|v| v == id) != want {
+                let state = if want { "visible" } else { "hidden" };
+                warnings.push(format!("expected {id} to be {state}"));
+            }
+        }
+        Ok(
+            serde_json::json!({"frame":index,"time":f64::from(index)/f64::from(self.fps),"visible":visible,"warnings":warnings}),
         )
     }
 }
@@ -361,6 +402,8 @@ struct Frame<'a> {
     fonts: &'a FontCollection,
     fps: u32,
     focal: f32,
+    report: Option<&'a RefCell<Report>>,
+    viewport: Rect,
     checking: bool,
 }
 
@@ -502,7 +545,8 @@ impl Frame<'_> {
                 continue;
             };
             let slot = guides.get(&layer.source_index);
-            let watched = layer.links.watched || camera.is_some_and(|c| c.follow == id);
+            let watched =
+                layer.links.watched || camera.and_then(|c| c.follow.as_deref()) == Some(id);
             if (!watched && slot.is_none()) || n.scale.sample(*t) <= 0. {
                 continue;
             }
@@ -547,13 +591,37 @@ impl Frame<'_> {
             }
         }
         let _guard = camera.map(|_| sk::canvas::AutoCanvasRestore::guard(self.canvas, true));
-        if let Some(c) = camera
-            && let Some((r, ..)) = views.get(&c.follow)
-        {
-            self.canvas
-                .translate((size.0 * 0.5, size.1 * 0.5))
-                .scale((c.zoom, c.zoom))
-                .translate((-r.center_x(), -r.center_y()));
+        if let Some(c) = camera {
+            let mut time = time;
+            time.viewport = size;
+            let center = (size.0 * 0.5, size.1 * 0.5);
+            let zoom = c.zoom.sample(time);
+            ensure!(
+                (f32::MIN_POSITIVE..=crate::scene::MAX_COORDINATE).contains(&zoom),
+                "invalid camera zoom at {}s",
+                time.seconds
+            );
+            let aim = if let Some(id) = &c.follow {
+                if !views.contains_key(id)
+                    && let Some(report) = self.report
+                {
+                    report
+                        .borrow_mut()
+                        .warnings
+                        .push(format!("inactive or collapsed camera target {id}"));
+                }
+                views.get(id).map(|(r, ..)| (r.center_x(), r.center_y()))
+            } else {
+                let axis = |v: &Option<crate::scene::Value>, default| {
+                    v.as_ref().map_or(Ok(default), |v| {
+                        v.checked(time, "camera center", &crate::scene::SIGNED)
+                    })
+                };
+                Some((axis(&c.x, center.0)?, axis(&c.y, center.1)?))
+            };
+            if let Some((x, y)) = aim {
+                self.canvas.translate(center).scale((zoom, zoom)).translate((-x, -y));
+            }
         }
         let mut sequence: Vec<usize> = (0..layers.len()).collect();
         let rank = |i: &usize| poses[*i].map_or(0., |(t, ..)| layers[*i].node.order.sample(t));
@@ -748,11 +816,48 @@ impl Frame<'_> {
                 }
             }
         }
+        let mut inner = *self;
+        if let Some(report) = self.report {
+            if opacity <= 0. || wipe <= 0. {
+                return Ok(());
+            }
+            let matrix = c.local_to_device_as_3x3();
+            if (n.clip || wipe < 1.)
+                && !inner.viewport.intersect(matrix.map_rect(Rect::from_wh(w * wipe, h)).0)
+            {
+                report
+                    .borrow_mut()
+                    .warnings
+                    .push(format!("{} clipped outside viewport", layer.label()));
+                return Ok(());
+            }
+            let stroke = n.stroke_width.sample(t) * 0.5;
+            let extent = if let Content::Shape(Some(g)) = &layer.content {
+                let sampled = g.sample(t)?;
+                if sampled.is_empty() {
+                    return Ok(());
+                }
+                sampled.compute_tight_bounds()
+            } else {
+                bounds
+            };
+            let extent = extent.with_outset((stroke, stroke));
+            if !inner.viewport.intersects(matrix.map_rect(extent).0) {
+                report.borrow_mut().warnings.push(format!("{} outside viewport", layer.label()));
+            } else if let Some(id) = n.local_id() {
+                report.borrow_mut().visible.push(id.into());
+            }
+            if let Content::Text(Some(text)) = &layer.content
+                && (text.paragraph.height() > h || text.paragraph.longest_line() > w + 0.01)
+            {
+                report.borrow_mut().warnings.push(format!("{} text overflow", layer.label()));
+            }
+        }
         if self.checking {
             if let Content::Group(children) = &mut layer.content {
-                self.draw(children, Some(n), (w, h), t, n.camera.as_ref())?;
+                inner.draw(children, Some(n), (w, h), t, n.camera.as_ref())?;
             }
-            if !layer.mask.items.is_empty() {
+            if self.report.is_none() && !layer.mask.items.is_empty() {
                 self.draw(&mut layer.mask, None, (w, h), t, None)?;
             }
             return Ok(());
@@ -829,10 +934,11 @@ impl Frame<'_> {
             Content::Video { path, decoder, size } => {
                 let (dw, dh) = *size;
                 if decoder.is_none() {
-                    *decoder = Some(Box::new(Decoder::new(path, n.trim, dw, dh, self.fps)?));
+                    *decoder =
+                        Some(Box::new(Decoder::new(path, n.trim, dw, dh, self.fps, t.speed)?));
                 }
                 let decoder = decoder.as_mut().context("missing decoder")?;
-                let index = t.frame(self.fps);
+                let index = t.playback_frame(self.fps);
                 let data = sk::Data::new_copy(decoder.frame(index)?);
                 let info = rgba_info(dw, dh, sk::AlphaType::Unpremul);
                 let image = sk::images::raster_from_data(&info, data, info.min_row_bytes())
@@ -933,10 +1039,21 @@ fn paragraph<'a>(
         if n.bold {
             style.set_font_style(sk::FontStyle::bold());
         }
-        let mut builder = ParagraphBuilder::new(&ParagraphStyle::new(), fonts.clone());
+        use crate::scene::Align;
+        use sk::textlayout::TextAlign;
+        let mut layout = ParagraphStyle::new();
+        layout.set_text_align(match n.text_align {
+            Align::Start => TextAlign::Start,
+            Align::Center => TextAlign::Center,
+            Align::End => TextAlign::End,
+        });
+        let mut builder = ParagraphBuilder::new(&layout, fonts.clone());
         builder.push_style(&style).add_text(text);
         let mut paragraph = builder.build();
         paragraph.layout(width);
+        if n.width.is_none() && n.text_align != Align::Start {
+            paragraph.layout(paragraph.longest_line().ceil().min(width));
+        }
         *cache = Some(TextCache { text: text.into(), width, size, paragraph, color });
     }
     &cache.as_ref().unwrap().paragraph

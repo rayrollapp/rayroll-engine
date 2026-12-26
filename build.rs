@@ -7,7 +7,7 @@ fn main() {
         .file("src/apple.m")
         .flag("-fobjc-arc")
         .flag("-fblocks")
-        .compile("velora_apple");
+        .compile("rayroll_apple");
     for framework in
         ["Foundation", "AVFoundation", "CoreMedia", "CoreVideo", "Metal", "VideoToolbox"]
     {

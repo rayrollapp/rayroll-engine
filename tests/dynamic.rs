@@ -1,7 +1,7 @@
 pub mod common;
+use rayroll::{Renderer, Scene, director::compile};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
-use velora::{Renderer, Scene, director::compile};
 
 fn document(nodes: Value) -> Value {
     json!({"width":64,"height":64,"fps":10,"duration":2,"nodes":nodes})
@@ -191,7 +191,7 @@ fn numbers_accept_scientific_notation() {
     for (source, expected) in
         [("=1e3", 1000.), ("=1.5E+2 + 2e-1", 150.2), ("=.5e1*time", 10.), ("=2e0", 2.)]
     {
-        let track: velora::scene::Value = serde_json::from_value(json!(source)).unwrap();
+        let track: rayroll::scene::Value = serde_json::from_value(json!(source)).unwrap();
         assert_eq!(track.at(2.), expected, "{source}");
     }
     checked(document(json!([{"kind":"rectangle","x":"=1e1"}])), Path::new(".")).unwrap();
@@ -388,7 +388,7 @@ fn component_props_keep_the_callers_repeat_in_whole_and_embedded_slots() {
             assert_eq!(node["instance"], json!([j, 3]));
             assert_eq!(node["x"], "=index*12");
             for (key, k) in [("width", 1.), ("height", 2.)] {
-                let track: velora::scene::Value =
+                let track: rayroll::scene::Value =
                     serde_json::from_value(node[key].clone()).unwrap();
                 assert_eq!(track.at(0.), expected * k);
                 assert_eq!(track.at(1.), (expected + f32::from(i >= 2)) * k);

@@ -1,3 +1,4 @@
+use rayroll::{Scene, core::ffmpeg_executable};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -5,7 +6,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
-use velora::{Scene, core::ffmpeg_executable};
 
 pub fn scene(nodes: Value, side: u32, fps: u32, duration: f64) -> Scene {
     serde_json::from_value(
@@ -25,7 +25,7 @@ pub fn scratch(label: &str) -> Scratch {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "velora-{label}-{id}-{}-{}",
+        "rayroll-{label}-{id}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     ));
@@ -60,10 +60,10 @@ pub fn audio_samples(path: &Path) -> Vec<u8> {
 }
 
 pub fn cli() -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_velora"));
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rayroll"));
     let exe = ffmpeg_executable();
     if exe.components().count() > 1 {
-        cmd.env("VELORA_FFMPEG", std::path::absolute(exe).unwrap());
+        cmd.env("RAYROLL_FFMPEG", std::path::absolute(exe).unwrap());
     }
     cmd
 }

@@ -1,8 +1,8 @@
 use serde_json::json;
 pub mod common;
 use common::{ffmpeg, scene, scratch};
+use rayroll::{Renderer, Scene};
 use std::{fs, path::Path};
-use velora::{Renderer, Scene};
 
 fn tiny_scene(nodes: serde_json::Value) -> Scene {
     scene(nodes, 32, 100, 1.1)
@@ -79,7 +79,7 @@ fn image_and_svg() {
     let tmp = scratch("assets");
     fs::write(tmp.0.join("x.svg"),r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>"#).unwrap();
     let s = tiny_scene(json!([{"kind":"svg","src":"x.svg"}]));
-    let png = velora::frame_png(&s, &tmp.0, 0).unwrap();
+    let png = rayroll::frame_png(&s, &tmp.0, 0).unwrap();
     fs::write(tmp.0.join("x.png"), png).unwrap();
     let s = tiny_scene(json!([{"kind":"image","src":"x.png"}]));
     let mut r = Renderer::new(&s, &tmp.0).unwrap();
@@ -94,8 +94,8 @@ fn streamed_mp4_with_audio_and_independent_trims() {
         "audio":[{"src":"tone.wav","start":0.25,"volume":0.5},{"src":"tone.wav","start":0.5,"trim":0.25,"volume":0.5}],
         "nodes":[{"kind":"rectangle","fill":"#ff0000","duration":0.5},{"kind":"rectangle","fill":"#0000ff","start":0.5}]})).unwrap();
     let output = tmp.0.join("x.mp4");
-    let backend = velora::render_mp4_backend(&input, &tmp.0, &output).unwrap();
-    match std::env::var("VELORA_BACKEND").as_deref() {
+    let backend = rayroll::render_mp4_backend(&input, &tmp.0, &output).unwrap();
+    match std::env::var("RAYROLL_BACKEND").as_deref() {
         Ok("metal") => assert_eq!(backend, "metal-videotoolbox"),
         Ok("cpu") => assert_eq!(backend, "cpu-libx264"),
         _ => assert!(matches!(backend, "metal-videotoolbox" | "cpu-libx264")),

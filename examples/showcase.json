@@ -1,0 +1,800 @@
+{
+ "width": 1920,
+ "height": 1080,
+ "fps": 30,
+ "duration": 76,
+ "background": "#14212A",
+ "nodes": [
+  {
+   "kind": "group",
+   "width": 1920,
+   "height": 1080,
+   "camera": {
+    "follow": "eye"
+   },
+   "children": [
+    {
+     "kind": "path",
+     "path": "M40 110 L40 1000 L1880 1000 L1880 110",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0.2,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "path",
+     "path": "M1960 110 L1960 1000 L3800 1000 L3800 110",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0.2,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "path",
+     "path": "M3880 110 L3880 1000 L5720 1000 L5720 110",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0.2,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "path",
+     "path": "M5800 110 L5800 1000 L7640 1000 L7640 110",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0.2,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "path",
+     "path": "M7720 110 L7720 1000 L9560 1000 L9560 110",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0.6,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "text",
+     "x": 70,
+     "y": 34,
+     "font_size": 44,
+     "fill": "#FFFFFF",
+     "text": "1  ROLLING DOWN SLOPES"
+    },
+    {
+     "kind": "path",
+     "path": "M40 250 L1320 560",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0.2,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "path",
+     "path": "M1880 600 L500 930",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0.2,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "ellipse",
+     "x": "=70+0*index",
+     "y": 150,
+     "width": "=34+14*(index%3)",
+     "height": "=34+14*(index%3)",
+     "fill": "=hsl(18+index*31,80,62)",
+     "repeat": 12,
+     "stagger": 0.3,
+     "body": {
+      "bounce": 0.4,
+      "friction": 0.6
+     }
+    },
+    {
+     "kind": "rectangle",
+     "x": 500,
+     "y": 300,
+     "width": 46,
+     "height": 46,
+     "radius": 3,
+     "fill": "#F2C14E",
+     "start": 3,
+     "body": {
+      "bounce": 0,
+      "friction": 0.02
+     }
+    },
+    {
+     "kind": "rectangle",
+     "x": 760,
+     "y": 360,
+     "width": 46,
+     "height": 46,
+     "radius": 3,
+     "fill": "#7BC47F",
+     "start": 6,
+     "body": {
+      "bounce": 0,
+      "friction": 0.02
+     }
+    },
+    {
+     "kind": "text",
+     "x": 70,
+     "y": 1020,
+     "font_size": 24,
+     "fill": "#FFFFFF99",
+     "text": "balls roll, crates slide, everything settles on the floor"
+    },
+    {
+     "kind": "text",
+     "x": 1990,
+     "y": 34,
+     "font_size": 44,
+     "fill": "#FFFFFF",
+     "text": "2  CHAIN REACTION"
+    },
+    {
+     "kind": "path",
+     "path": "M1960 180 L2440 520 L3420 520",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0.2,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "ellipse",
+     "x": 1980,
+     "y": 80,
+     "width": 90,
+     "height": 90,
+     "fill": "#E26C58",
+     "start": 15,
+     "body": {
+      "bounce": 0.1,
+      "friction": 0.7,
+      "density": 3
+     }
+    },
+    {
+     "kind": "rectangle",
+     "x": "=2560+index*56",
+     "y": 420,
+     "width": 16,
+     "height": 100,
+     "radius": 3,
+     "fill": "=hsl(200+index*9,70,62)",
+     "repeat": 15,
+     "body": {
+      "bounce": 0,
+      "friction": 0.6,
+      "density": 0.5
+     }
+    },
+    {
+     "kind": "ellipse",
+     "x": 3386,
+     "y": 464,
+     "width": 56,
+     "height": 56,
+     "fill": "#F2C14E",
+     "body": {
+      "bounce": 0.1,
+      "friction": 0.6,
+      "density": 2
+     }
+    },
+    {
+     "kind": "path",
+     "path": "M3510 1000 L3540 900 L3570 1000 Z",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0.2,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "rectangle",
+     "x": 3360,
+     "y": 884,
+     "width": 340,
+     "height": 16,
+     "radius": 3,
+     "fill": "#B07CD8",
+     "body": {
+      "bounce": 0,
+      "friction": 0.8
+     }
+    },
+    {
+     "kind": "rectangle",
+     "x": 3646,
+     "y": 836,
+     "width": 44,
+     "height": 44,
+     "radius": 3,
+     "fill": "#4FA3E0",
+     "body": {
+      "bounce": 0,
+      "friction": 0.8,
+      "density": 0.3
+     }
+    },
+    {
+     "kind": "text",
+     "x": 1990,
+     "y": 1020,
+     "font_size": 24,
+     "fill": "#FFFFFF99",
+     "text": "ball \u2192 dominoes \u2192 ball \u2192 seesaw \u2192 crate"
+    },
+    {
+     "kind": "text",
+     "x": 3910,
+     "y": 34,
+     "font_size": 44,
+     "fill": "#FFFFFF",
+     "text": "3  STACK AND SMASH"
+    },
+    {
+     "kind": "rectangle",
+     "x": "=4990+(index%6)*61",
+     "y": "=940-floor(index/6)*60",
+     "width": 60,
+     "height": 60,
+     "radius": 3,
+     "fill": "=hsl(index*23,65,60)",
+     "repeat": 42,
+     "body": {
+      "bounce": 0,
+      "friction": 0.6
+     }
+    },
+    {
+     "kind": "ellipse",
+     "x": 3900,
+     "y": 820,
+     "width": 70,
+     "height": 70,
+     "fill": "#FFFFFF",
+     "start": 29,
+     "body": {
+      "velocity": [
+       1500,
+       -380
+      ],
+      "bounce": 0.2,
+      "density": 4
+     }
+    },
+    {
+     "kind": "ellipse",
+     "x": 3900,
+     "y": 700,
+     "width": 70,
+     "height": 70,
+     "fill": "#FFFFFF",
+     "start": 33,
+     "body": {
+      "velocity": [
+       1700,
+       -520
+      ],
+      "bounce": 0.2,
+      "density": 4
+     }
+    },
+    {
+     "kind": "ellipse",
+     "x": 3900,
+     "y": 560,
+     "width": 130,
+     "height": 130,
+     "fill": "#E26C58",
+     "start": 36.5,
+     "body": {
+      "velocity": [
+       1300,
+       -300
+      ],
+      "bounce": 0.2,
+      "density": 4
+     }
+    },
+    {
+     "kind": "text",
+     "x": 3910,
+     "y": 1020,
+     "font_size": 24,
+     "fill": "#FFFFFF99",
+     "text": "42 stacked crates, three cannonballs"
+    },
+    {
+     "kind": "text",
+     "x": 5830,
+     "y": 34,
+     "font_size": 44,
+     "fill": "#FFFFFF",
+     "text": "4  PEG BOARD"
+    },
+    {
+     "kind": "path",
+     "path": "M6010 120 L6685 262",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0.2,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "path",
+     "path": "M7430 120 L6755 262",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0.2,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "ellipse",
+     "x": "=6041+(index%15)*96+(floor(index/15)%2)*48",
+     "y": "=330+floor(index/15)*62",
+     "width": 14,
+     "height": 14,
+     "fill": "#C9D6DF",
+     "repeat": 135,
+     "body": {
+      "fixed": true,
+      "bounce": 0.3,
+      "friction": 0.2
+     }
+    },
+    {
+     "kind": "path",
+     "path": "M5952 900 L5952 1000 M6048 900 L6048 1000 M6144 900 L6144 1000 M6240 900 L6240 1000 M6336 900 L6336 1000 M6432 900 L6432 1000 M6528 900 L6528 1000 M6624 900 L6624 1000 M6720 900 L6720 1000 M6816 900 L6816 1000 M6912 900 L6912 1000 M7008 900 L7008 1000 M7104 900 L7104 1000 M7200 900 L7200 1000 M7296 900 L7296 1000 M7392 900 L7392 1000 M7488 900 L7488 1000",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0.2,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "ellipse",
+     "x": "=6711+14*sin(index*12.9898)",
+     "y": 130,
+     "width": 18,
+     "height": 18,
+     "fill": "=hsl(40+index*2,85,62)",
+     "repeat": 170,
+     "stagger": 0.06,
+     "start": 42,
+     "body": {
+      "bounce": 0.3,
+      "friction": 0.2
+     }
+    },
+    {
+     "kind": "text",
+     "x": 5830,
+     "y": 1020,
+     "font_size": 24,
+     "fill": "#FFFFFF99",
+     "text": "170 balls, 135 pegs, random paths, one bell-shaped pile"
+    },
+    {
+     "kind": "text",
+     "x": 7750,
+     "y": 34,
+     "font_size": 44,
+     "fill": "#FFFFFF",
+     "text": "5  BOUNCE, FRICTION, PILE-UP"
+    },
+    {
+     "kind": "ellipse",
+     "x": 7790,
+     "y": 180,
+     "width": 56,
+     "height": 56,
+     "fill": "#7BC47F",
+     "start": 58,
+     "body": {
+      "bounce": 0,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "text",
+     "x": 7792,
+     "y": 130,
+     "font_size": 24,
+     "fill": "#FFFFFF99",
+     "text": "0"
+    },
+    {
+     "kind": "ellipse",
+     "x": 7910,
+     "y": 180,
+     "width": 56,
+     "height": 56,
+     "fill": "#F2C14E",
+     "start": 58,
+     "body": {
+      "bounce": 0.35,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "text",
+     "x": 7912,
+     "y": 130,
+     "font_size": 24,
+     "fill": "#FFFFFF99",
+     "text": "0.35"
+    },
+    {
+     "kind": "ellipse",
+     "x": 8030,
+     "y": 180,
+     "width": 56,
+     "height": 56,
+     "fill": "#E88BB0",
+     "start": 58,
+     "body": {
+      "bounce": 0.7,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "text",
+     "x": 8032,
+     "y": 130,
+     "font_size": 24,
+     "fill": "#FFFFFF99",
+     "text": "0.7"
+    },
+    {
+     "kind": "ellipse",
+     "x": 8150,
+     "y": 180,
+     "width": 56,
+     "height": 56,
+     "fill": "#E26C58",
+     "start": 58,
+     "body": {
+      "bounce": 1.0,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "text",
+     "x": 8152,
+     "y": 130,
+     "font_size": 24,
+     "fill": "#FFFFFF99",
+     "text": "1.0"
+    },
+    {
+     "kind": "text",
+     "x": 7790,
+     "y": 92,
+     "font_size": 24,
+     "fill": "#FFFFFF99",
+     "text": "bounce"
+    },
+    {
+     "kind": "path",
+     "path": "M8280 420 L8660 590",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "rectangle",
+     "x": 8324,
+     "y": 392,
+     "width": 56,
+     "height": 56,
+     "radius": 3,
+     "fill": "#4FA3E0",
+     "start": 58,
+     "body": {
+      "bounce": 0,
+      "friction": 0
+     },
+     "rotation": 24.1
+    },
+    {
+     "kind": "text",
+     "x": 8320,
+     "y": 330,
+     "font_size": 24,
+     "fill": "#FFFFFF99",
+     "text": "friction 0"
+    },
+    {
+     "kind": "path",
+     "path": "M8710 420 L9090 590",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "rectangle",
+     "x": 8754,
+     "y": 392,
+     "width": 56,
+     "height": 56,
+     "radius": 3,
+     "fill": "#B07CD8",
+     "start": 58,
+     "body": {
+      "bounce": 0,
+      "friction": 0.3
+     },
+     "rotation": 24.1
+    },
+    {
+     "kind": "text",
+     "x": 8750,
+     "y": 330,
+     "font_size": 24,
+     "fill": "#FFFFFF99",
+     "text": "friction 0.3"
+    },
+    {
+     "kind": "path",
+     "path": "M9140 420 L9520 590",
+     "stroke": "#C9D6DF",
+     "stroke_width": 5,
+     "fill": "#00000000",
+     "stroke_join": "round",
+     "stroke_cap": "round",
+     "width": 9600,
+     "height": 1080,
+     "body": {
+      "fixed": true,
+      "bounce": 0,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "rectangle",
+     "x": 9184,
+     "y": 392,
+     "width": 56,
+     "height": 56,
+     "radius": 3,
+     "fill": "#F2C14E",
+     "start": 58,
+     "body": {
+      "bounce": 0,
+      "friction": 1.6
+     },
+     "rotation": 24.1
+    },
+    {
+     "kind": "text",
+     "x": 9180,
+     "y": 330,
+     "font_size": 24,
+     "fill": "#FFFFFF99",
+     "text": "friction 1.6"
+    },
+    {
+     "kind": "ellipse",
+     "x": "=8640+820*sin(index*7.13)",
+     "y": -60,
+     "width": "=22+18*(index%3)",
+     "height": "=22+18*(index%3)",
+     "fill": "=hsl(index*11,80,62)",
+     "repeat": 90,
+     "stagger": 0.07,
+     "start": 64,
+     "body": {
+      "bounce": 0.4,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "rectangle",
+     "x": "=8640+800*sin(index*3.7+1)",
+     "y": -140,
+     "width": "=30+14*(index%2)",
+     "height": "=30+14*(index%2)",
+     "radius": 3,
+     "fill": "=hsl(180+index*13,60,62)",
+     "repeat": 50,
+     "stagger": 0.12,
+     "start": 64.03,
+     "body": {
+      "bounce": 0,
+      "spin": 200,
+      "friction": 0.5
+     }
+    },
+    {
+     "kind": "text",
+     "x": 7750,
+     "y": 1020,
+     "font_size": 24,
+     "fill": "#FFFFFF99",
+     "text": "same drop, different materials \u2014 then 140 bodies at once"
+    },
+    {
+     "kind": "rectangle",
+     "id": "eye",
+     "width": 2,
+     "height": 2,
+     "y": 539,
+     "fill": "#00000000",
+     "x": [
+      {
+       "time": 0,
+       "value": 959,
+       "easing": "ease_in_out"
+      },
+      {
+       "time": 12.5,
+       "value": 959,
+       "easing": "ease_in_out"
+      },
+      {
+       "time": 14.5,
+       "value": 2879,
+       "easing": "ease_in_out"
+      },
+      {
+       "time": 25.5,
+       "value": 2879,
+       "easing": "ease_in_out"
+      },
+      {
+       "time": 27.5,
+       "value": 4799,
+       "easing": "ease_in_out"
+      },
+      {
+       "time": 39.5,
+       "value": 4799,
+       "easing": "ease_in_out"
+      },
+      {
+       "time": 41.5,
+       "value": 6719,
+       "easing": "ease_in_out"
+      },
+      {
+       "time": 55,
+       "value": 6719,
+       "easing": "ease_in_out"
+      },
+      {
+       "time": 57,
+       "value": 8639,
+       "easing": "ease_in_out"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "kind": "text",
+   "x": 1700,
+   "y": 40,
+   "font_size": 30,
+   "fill": "#FFFFFF99",
+   "text": "{=time:1} s"
+  }
+ ]
+}
