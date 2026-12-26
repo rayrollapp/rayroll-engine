@@ -25,7 +25,7 @@ A single line becomes a wave, then an ocean. Watch the JSON trace a humpback wha
 Run this once in a terminal with Node.js 20 or later on macOS or Linux.
 
 ```sh
-npx --yes https://github.com/rayrollapp/rayroll-engine/releases/download/v0.1.0-alpha.1/rayroll.tgz install
+npx --yes rayroll install
 ```
 
 You can also download `rayroll.tgz` from the [GitHub release](https://github.com/rayrollapp/rayroll-engine/releases/tag/v0.1.0-alpha.1) and run `npx --yes ./rayroll.tgz install` in the download folder.
