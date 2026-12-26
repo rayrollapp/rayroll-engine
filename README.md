@@ -8,9 +8,9 @@
 <p align="center"><strong>A programmable animation engine built for AI agents.</strong><br>
 Describe the motion in JSON. Render it locally to MP4 or PNG.</p>
 
-[![Watch From a Line](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/from-a-line.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/from-a-line.mp4)
+https://github.com/user-attachments/assets/5f26fd0f-ea4c-42c7-8ec2-b232c0b86bb4
 
-**[From a Line](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/from-a-line.mp4) · 0:41**
+**[From a Line](https://www.rayroll.app/engine#from-a-line) · 0:41**
 
 A single line becomes a wave, then an ocean. Watch the JSON trace a humpback whale, animate its flipper and send it leaping through the sunrise.
 
@@ -46,57 +46,57 @@ The agent can now edit the JSON and rerender locally. To check the installation 
 
 ## Animation demos
 
-[![Watch The Infinite City](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/the-infinite-city.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/the-infinite-city.mp4)
+https://github.com/user-attachments/assets/c1d13ad2-186b-419d-bf49-174b415ed999
 
-**[The Infinite City · 0:40](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/the-infinite-city.mp4)**
+**[The Infinite City · 0:40](https://www.rayroll.app/engine#the-infinite-city)**
 
 Fly through a neon skyline, pass through an apartment window and pull back above the rooftops. [Read the 946-line city scene](examples/infinite-city.json).
 
-[![Watch From Prompt to Pixels](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/prompt-to-pixels.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/prompt-to-pixels.mp4)
+https://github.com/user-attachments/assets/cd2a8892-1d1f-4806-ba37-ba365d40a410
 
-**[From Prompt to Pixels](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/prompt-to-pixels.mp4) · 0:23**
+**[From Prompt to Pixels](https://www.rayroll.app/engine#prompt-to-pixels) · 0:23**
 
 Follow an illustrated Codex workflow from an eight-petal flower to a spinning bloom with 24 petals and shifting colors.
 
-[![Watch Catch a Star](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/catch-a-star.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/catch-a-star.mp4)
+https://github.com/user-attachments/assets/86f7cfaf-2b3d-4a64-84b0-2bdfbf50a1a9
 
-**[Catch a Star](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/catch-a-star.mp4) · 0:18**
+**[Catch a Star](https://www.rayroll.app/engine#catch-a-star) · 0:18**
 
 Watch the arm rig guide a paw to a star while a mesh bends the scarf in the wind.
 
-[![Watch Resonance](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/resonance.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/resonance.mp4)
+https://github.com/user-attachments/assets/23ae5056-42b4-4916-91fb-509d31b2560e
 
-**[Resonance](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/resonance.mp4) · 0:54**
+**[Resonance](https://www.rayroll.app/engine#resonance) · 0:54**
 
 Sixteen motion studies explore springs, waves, collisions and shape morphs.
 
-[![Watch Perihelion](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/perihelion.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/perihelion.mp4)
+https://github.com/user-attachments/assets/f2ad15d3-0d85-41a3-a072-4f0aa8d890b5
 
-**[Perihelion](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/perihelion.mp4) · 0:15**
+**[Perihelion](https://www.rayroll.app/engine#perihelion) · 0:15**
 
 Orbiting trails trace a shifting pattern of light around a dark center.
 
-[![Watch Loom](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/loom.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/loom.mp4)
+https://github.com/user-attachments/assets/00ec6547-71bd-415c-846c-22d6b0a731a5
 
-**[Loom](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/loom.mp4) · 0:25**
+**[Loom](https://www.rayroll.app/engine#loom) · 0:25**
 
 Moving curves form ribbons, woven strands and shapes that morph into one another.
 
-[![Watch Kinetic Atelier](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/kinetic-atelier.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/kinetic-atelier.mp4)
+https://github.com/user-attachments/assets/647c5551-560a-402f-9773-12ea6f535ddc
 
-**[Kinetic Atelier](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/kinetic-atelier.mp4) · 0:08**
+**[Kinetic Atelier](https://www.rayroll.app/engine#kinetic-atelier) · 0:08**
 
 A mechanical arm releases a glowing ball as a flexible cord swings beside it.
 
-[![Watch Rapier Physics Showcase](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/physics.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/physics.mp4)
+https://github.com/user-attachments/assets/9aa9ab9b-76fa-4a00-aaaa-adb9ace14f87
 
-**[Rapier Physics Showcase](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/physics.mp4) · 1:16**
+**[Rapier Physics Showcase](https://www.rayroll.app/engine#physics) · 1:16**
 
 Follow a chain reaction through dominoes and a seesaw, then watch 170 balls fall through a pegboard.
 
-[![Watch Eight Engine Tests](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/engine-tests.jpg)](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/engine-tests.mp4)
+https://github.com/user-attachments/assets/4baecfb0-e2d5-4b99-90e1-608812c88fc0
 
-**[Eight Engine Tests](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/engine-tests.mp4) · 0:32**
+**[Eight Engine Tests](https://www.rayroll.app/engine#engine-tests) · 0:32**
 
 Compare bounce heights, follow a moving target and see how a marker travels along a curve.
 
@@ -179,7 +179,7 @@ rayroll frame hello.json 30 hello.png
 
 ## Explore the physics demo
 
-The [76-second showcase](https://2lt4tyexedkaypzt.public.blob.vercel-storage.com/engine/v1/physics.mp4) follows rolling balls, falling dominoes, collapsing stacks and a pegboard. Open [the JSON](examples/showcase.json) and search for `bounce` to compare how much energy each ball retains after impact. From the engine checkout, render your own copy with a new output name.
+The [76-second showcase](https://www.rayroll.app/engine#physics) follows rolling balls, falling dominoes, collapsing stacks and a pegboard. Open [the JSON](examples/showcase.json) and search for `bounce` to compare how much energy each ball retains after impact. From the engine checkout, render your own copy with a new output name.
 
 ```sh
 rayroll render examples/showcase.json physics.mp4
