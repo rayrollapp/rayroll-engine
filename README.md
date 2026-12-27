@@ -5,8 +5,9 @@
   </picture>
 </p>
 <h1 align="center">Rayroll Animation Engine</h1>
-<p align="center"><strong>A programmable animation engine built for AI agents.</strong><br>
-Describe the motion in JSON. Render it locally to MP4 or PNG.</p>
+<p align="center"><strong>An open-source animation engine written in Rust, built for AI agents.</strong><br>
+Render editable JSON scenes locally to MP4 or PNG.<br>
+<strong>No Chrome, Chromium, or other browser required.</strong></p>
 
 https://github.com/user-attachments/assets/5f26fd0f-ea4c-42c7-8ec2-b232c0b86bb4
 
@@ -15,34 +16,132 @@ https://github.com/user-attachments/assets/5f26fd0f-ea4c-42c7-8ec2-b232c0b86bb4
 A single line becomes a wave, then an ocean. Watch the JSON trace a humpback whale, animate its flipper and send it leaping through the sunrise.
 
 <p align="center">
-  <a href="#animation-demos">All demos</a> ·
-  <a href="#install-for-codex-and-claude-code">Agent setup</a> ·
-  <a href="#render-your-first-scene">Quickstart</a>
+  <a href="#install-for-codex-and-claude-code">Install</a> ·
+  <a href="#render-your-first-scene">CLI quickstart</a> ·
+  <a href="#how-rayroll-renders-a-frame">Inside the engine</a> ·
+  <a href="#animation-demos">All ten demos</a>
 </p>
 
 ## Install for Codex and Claude Code
 
-Run this once in a terminal with Node.js 20 or later on macOS or Linux.
+Run this once on **macOS or Linux** with Node.js 20 or later.
 
 ```sh
 npx --yes rayroll install
 ```
 
-You can also download `rayroll.tgz` from the [GitHub release](https://github.com/rayrollapp/rayroll-engine/releases/tag/v0.1.0-alpha.1) and run `npx --yes ./rayroll.tgz install` in the download folder.
+The installer selects a precompiled Rust binary for your machine, sets up both agent skills, and checks for FFmpeg. **You don’t need Rust or Cargo installed.** Once setup is complete, the native `rayroll` command runs independently of Node.js.
 
-The installer selects Apple Silicon or Intel on macOS, or ARM64 or x86-64 on Linux. It installs the native CLI and both skills. No Rust, Cargo or API key is required. Linux needs glibc, Fontconfig and a system font. The CLI uses FFmpeg with libx264 and AAC. Setup reuses a compatible copy or downloads and verifies a [pinned FFmpeg build](https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1).
+Start a new chat in your project. Use `$rayroll-engine` in Codex or `/rayroll-engine` in Claude Code, followed by a prompt like this one.
 
-Start a new chat in your project and try one of these prompts.
+> Make an eight-second sunrise over a moving ocean. Save sunrise.json, validate it and render sunrise.mp4.
 
-**Codex**
+Then change one part of the scene.
 
-> $rayroll-engine Make an eight-second sunrise over a moving ocean. Save sunrise.json, validate it and render sunrise.mp4.
+> Make the waves half as tall. Keep the camera, colors and timing of the sunrise. Render a second version as calm.mp4.
 
-**Claude Code**
+The agent edits the same JSON file. You can review the diff, adjust a value by hand, or render a single frame before exporting the whole animation.
 
-> /rayroll-engine Make an eight-second sunrise over a moving ocean. Save sunrise.json, validate it and render sunrise.mp4.
+<details>
+<summary>Supported systems and installation details</summary>
 
-The agent can now edit the JSON and rerender locally. To check the installation yourself, run `rayroll --help`. If the installer reports a directory missing from PATH, add it to your shell’s PATH.
+- **macOS** supports Apple Silicon and Intel. **Linux** supports ARM64 and x86-64 with glibc, Fontconfig and a system font. This alpha has no Windows binaries.
+- **FFmpeg** needs libx264 and AAC. Setup reuses a compatible executable or downloads and verifies a [pinned build](https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1). Set `RAYROLL_FFMPEG` to use a specific executable.
+- **Verify installation** with `rayroll --help`. If setup reports a directory missing from PATH, add it to your shell’s PATH.
+- **Install from an archive** by downloading `rayroll.tgz` from the [GitHub release](https://github.com/rayrollapp/rayroll-engine/releases/tag/v0.1.0-alpha.1) and running `npx --yes ./rayroll.tgz install` in the download folder.
+
+</details>
+
+## Render your first scene
+
+You can also write scenes directly. Save this as [hello.json](hello.json). The text moves across the frame over two seconds and holds for one more.
+
+```json
+{
+  "width": 640,
+  "height": 360,
+  "fps": 30,
+  "duration": 3,
+  "background": "#101820",
+  "nodes": [
+    {
+      "kind": "text",
+      "text": "Hello, World!",
+      "font_size": 48,
+      "fill": "#FFFFFF",
+      "x": [
+        { "time": 0, "value": 40 },
+        { "time": 2, "value": 320 }
+      ],
+      "y": 150
+    }
+  ]
+}
+```
+
+```sh
+rayroll check hello.json
+rayroll render hello.json hello.mp4
+```
+
+Try changing the second keyframe in `nodes[0].x` from 2 seconds to 1. The text will reach the same position in half the time. To inspect the result one second in, export frame 30 at the scene’s 30 fps.
+
+```sh
+rayroll frame hello.json 30 hello.png
+```
+
+## How Rayroll renders a frame
+
+Rayroll’s Rust engine evaluates the scene at a specific frame, lays out the elements with Taffy, and draws them with Skia. Rapier handles rigid-body collisions. FFmpeg handles media decoding and encoding. The renderer never launches a browser or takes screenshots of a web page.
+
+On **Linux and macOS**, CPU workers can draw frames in parallel. Bounded queues deliver those frames to FFmpeg in order. On **macOS**, Rayroll uses Metal when available and can pass frames to VideoToolbox for MP4 encoding.
+
+Check the `backend` field in the CLI’s JSON output to see which path ran. Set `RAYROLL_BACKEND` to `cpu`, `metal`, or `auto` (the default).
+
+### A city in 946 lines of JSON
+
+[The Infinite City](https://www.rayroll.app/engine#the-infinite-city) follows a camera through neon traffic, into an apartment and back above the skyline. Its [scene file](examples/infinite-city.json) defines reusable towers, window patterns and vehicles. Shared projection formulas move them past the camera at different speeds.
+
+The original generated scene took 51,623 lines. The procedural version takes 946 and specifies **4K output at 60 fps**. Those numbers describe the exported video. Render time depends on the scene and hardware.
+
+## From a prompt to a physics simulation
+
+Try the installed [Rayroll Animation Engine skill](.agents/skills/rayroll-engine/SKILL.md).
+
+> $rayroll-engine Build a pegboard with nine staggered rows of 15 pegs. Drop 170 colored balls through it, one every 60 milliseconds. Keep the camera on the board and show where the balls land. Validate the scene before rendering.
+
+At **00:42** in the [showcase](examples/showcase.json), a single node releases all 170 balls. Each starts a little to the left or right of center. Rapier calculates the collisions as the balls fall.
+
+```json
+{
+  "kind": "ellipse",
+  "x": "=6711+14*sin(index*12.9898)",
+  "y": 130,
+  "width": 18,
+  "height": 18,
+  "fill": "=hsl(40+index*2,85,62)",
+  "repeat": 170,
+  "stagger": 0.06,
+  "start": 42,
+  "body": { "bounce": 0.3, "friction": 0.2 }
+}
+```
+
+Halve `stagger` to double the release rate, or change `bounce` to see how the pile spreads. From the repository root, render the complete [physics showcase](https://www.rayroll.app/engine#physics) with this command.
+
+```sh
+rayroll render examples/showcase.json physics.mp4
+```
+
+## What the agent can build
+
+| Ask the agent to… | How Rayroll does it |
+| --- | --- |
+| Drop a ball onto a seesaw and launch a crate | [Rigid bodies](.agents/skills/rayroll-engine/guides/physics/collisions.md) model contact, friction and bounce. |
+| Draw a ribbon that widens through a turn | [Geometry expressions](.agents/skills/rayroll-engine/references/geometry.md) sample a curve and vary the width along it. |
+| Have a walking character reach for a handle | [Rig controls](.agents/skills/rayroll-engine/references/rig-controls.md) link bones, poses and mesh deformation. |
+| Zoom in on a button as the pointer clicks | [Screen tutorials](.agents/skills/rayroll-engine/guides/production/screen-tutorials.md) tie the cursor, camera and highlight to one cue. |
+| Check whether a caption leaves the frame | [Diagnostics](.agents/skills/rayroll-engine/guides/production/debugging.md) report bounds, overflow and visibility at a chosen time. |
 
 ## Animation demos
 
@@ -99,93 +198,6 @@ https://github.com/user-attachments/assets/4baecfb0-e2d5-4b99-90e1-608812c88fc0
 **[Eight Engine Tests](https://www.rayroll.app/engine#engine-tests) · 0:32**
 
 Compare bounce heights, follow a moving target and see how a marker travels along a curve.
-
-## From a prompt to a physics simulation
-
-Try the installed [Rayroll Animation Engine skill](.agents/skills/rayroll-engine/SKILL.md).
-
-> $rayroll-engine Build a pegboard with nine staggered rows of 15 pegs. Drop 170 colored balls through it, one every 60 milliseconds. Keep the camera on the board and show where the balls land. Validate the scene before rendering.
-
-At **00:42** in the [showcase](examples/showcase.json), a single node releases all 170 balls. Each starts a little to the left or right of center. Rapier calculates the collisions as the balls fall.
-
-```json
-{
-  "kind": "ellipse",
-  "x": "=6711+14*sin(index*12.9898)",
-  "y": 130,
-  "width": 18,
-  "height": 18,
-  "fill": "=hsl(40+index*2,85,62)",
-  "repeat": 170,
-  "stagger": 0.06,
-  "start": 42,
-  "body": { "bounce": 0.3, "friction": 0.2 }
-}
-```
-
-This is an excerpt from the wider scene. Halve `stagger` to double the release rate, or change `bounce` to see how the pile spreads. The rest of the scene stays the same.
-
-## What the agent can build
-
-The skill guides an agent through writing, inspecting and revising scene files. The Rust engine handles layout, simulation and rendering locally. You can edit the same JSON by hand, review a diff or render a single frame to check a change.
-
-| Ask the agent to… | How Rayroll does it |
-| --- | --- |
-| Drop a ball onto a seesaw and launch a crate | [Rigid bodies](.agents/skills/rayroll-engine/guides/physics/collisions.md) model contact, friction and bounce. |
-| Draw a ribbon that widens through a turn | [Geometry expressions](.agents/skills/rayroll-engine/references/geometry.md) sample a curve and vary the width along it. |
-| Have a walking character reach for a handle | [Rig controls](.agents/skills/rayroll-engine/references/rig-controls.md) link bones, poses and mesh deformation. |
-| Zoom in on a button as the pointer clicks | [Screen tutorials](.agents/skills/rayroll-engine/guides/production/screen-tutorials.md) tie the cursor, camera and highlight to one cue. |
-| Check whether a caption leaves the frame | [Diagnostics](.agents/skills/rayroll-engine/guides/production/debugging.md) report bounds, overflow and visibility at a chosen time. |
-
-**Developer alpha · 0.1.0-alpha.1** — Scene fields and CLI options may change.
-
-## Render your first scene
-
-From any directory, save the following as `hello.json`. The text moves across the frame over two seconds and holds for one more.
-
-```json
-{
-  "width": 640,
-  "height": 360,
-  "fps": 30,
-  "duration": 3,
-  "background": "#101820",
-  "nodes": [
-    {
-      "kind": "text",
-      "text": "Hello, World!",
-      "font_size": 48,
-      "fill": "#FFFFFF",
-      "x": [
-        { "time": 0, "value": 40 },
-        { "time": 2, "value": 320 }
-      ],
-      "y": 150
-    }
-  ]
-}
-```
-
-```sh
-rayroll check hello.json
-rayroll render hello.json hello.mp4
-```
-
-Try changing the second keyframe in `nodes[0].x` from 2 seconds to 1. The text will reach the same position in half the time. To inspect the result one second in, export frame 30 at the scene’s 30 fps.
-
-```sh
-rayroll frame hello.json 30 hello.png
-```
-
-## Explore the physics demo
-
-The [76-second showcase](https://www.rayroll.app/engine#physics) follows rolling balls, falling dominoes, collapsing stacks and a pegboard. Open [the JSON](examples/showcase.json) and search for `bounce` to compare how much energy each ball retains after impact. From the engine checkout, render your own copy with a new output name.
-
-```sh
-rayroll render examples/showcase.json physics.mp4
-```
-
-macOS uses Metal when available. Linux uses CPU rendering. Windows binaries are not included in this alpha. Check the CLI’s JSON `backend` field to see which renderer ran. Set `RAYROLL_BACKEND` to `cpu`, `metal` or `auto` (default).
 
 ## Where the skills live
 
